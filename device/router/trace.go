@@ -42,7 +42,7 @@ func (r *Router) handleTrace(pkt *codec.Packet, src transport.PacketSource) {
 		return
 	}
 
-	if !r.cfg.ForwardPackets {
+	if !r.settings().ForwardPackets {
 		return
 	}
 
