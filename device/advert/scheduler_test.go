@@ -420,3 +420,34 @@ func TestScheduler_NilBuilderHandled(t *testing.T) {
 		t.Errorf("sent %d packets, want 0 (nil builder)", mt.sentCount())
 	}
 }
+
+// Firmware's sendSelfAdvertisement(delay_millis, flood) holds the advert in
+// the send queue, so a CLI reply or startup work goes first.
+func TestScheduler_SendAfter_HoldsAdvert(t *testing.T) {
+	mt := newMockTransport()
+	r := makeTestRouter(t, mt)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.Start(ctx)
+	var calls atomic.Int32
+	s := NewScheduler(r, makeTestBuilder(&calls), SchedulerConfig{LocalAdvertInterval: 1, FloodAdvertInterval: 12})
+
+	const delay = 150 * time.Millisecond
+	start := time.Now()
+	s.SendAfter(false, delay)
+	if n := mt.sentCount(); n != 0 {
+		t.Fatalf("sent %d packets before the delay", n)
+	}
+	for mt.sentCount() == 0 {
+		if time.Since(start) > 2*time.Second {
+			t.Fatal("advert never sent")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if elapsed := time.Since(start); elapsed < delay {
+		t.Errorf("sent after %v, want at least %v", elapsed, delay)
+	}
+	if !mt.lastPacket().IsDirect() {
+		t.Error("expected a zero-hop advert")
+	}
+}

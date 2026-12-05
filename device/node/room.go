@@ -214,6 +214,9 @@ func NewRoom(cfg RoomConfig) (*RoomNode, error) {
 		},
 		GetMultiAcks: base.GetExtraAckTransmits,
 		SetMultiAcks: base.SetExtraAckTransmits,
+		SendAdvert: func(flood bool) {
+			scheduler.SendAfter(flood, advert.CLIAdvertDelay)
+		},
 	})
 
 	// Wire events from BaseNode to room server handlers
@@ -250,7 +253,7 @@ func (n *RoomNode) Run(ctx context.Context) error {
 	go n.ackTracker.Start(ctx)
 	go n.server.Start(ctx)
 
-	n.advertSched.SendNow(true)
+	n.advertSched.SendAfter(false, advert.BootAdvertDelay)
 	n.advertSched.Start(ctx)
 
 	return nil

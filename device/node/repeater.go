@@ -242,7 +242,7 @@ func (n *RepeaterNode) Run(ctx context.Context) error {
 
 	n.base.Router.Start(ctx)
 
-	n.advertSched.SendNow(true)
+	n.advertSched.SendAfter(false, advert.BootAdvertDelay)
 	n.advertSched.Start(ctx)
 
 	return nil

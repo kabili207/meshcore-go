@@ -10,6 +10,7 @@ import (
 
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/device/acl"
+	"github.com/kabili207/meshcore-go/device/advert"
 	"github.com/kabili207/meshcore-go/device/cli"
 	"github.com/kabili207/meshcore-go/device/event"
 	"github.com/kabili207/meshcore-go/device/router"
@@ -192,8 +193,11 @@ func (n *RepeaterNode) buildCLI() *cli.Dispatcher {
 	})
 	d.Command("time", func(args []string) string { return cli.SetClock(n.cfg.OnSetClock, args) })
 	d.Command("reboot", func([]string) string { return cli.Reboot(n.cfg.OnReboot) })
-	d.Command("advert", func([]string) string { n.advertSched.SendNow(true); return "OK" })
-	d.Command("advert.zerohop", func([]string) string { n.advertSched.SendNow(false); return "OK" })
+	d.Command("advert", func([]string) string { n.advertSched.SendAfter(true, advert.CLIAdvertDelay); return "OK" })
+	d.Command("advert.zerohop", func([]string) string {
+		n.advertSched.SendAfter(false, advert.CLIAdvertDelay)
+		return "OK"
+	})
 	d.Command("neighbors", func([]string) string { return n.cliNeighbors() })
 	d.Command("neighbor.remove", func(args []string) string { return n.cliNeighborRemove(args) })
 	d.Command("discover.neighbors", func([]string) string { n.SendNodeDiscover(); return "OK" })

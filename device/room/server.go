@@ -118,6 +118,10 @@ type ServerConfig struct {
 	GetFloodAdvertInterval func() uint8
 	SetFloodAdvertInterval func(uint8)
 
+	// SendAdvert, if set, registers the "advert" (flood) and "advert.zerohop"
+	// CLI commands. The RoomNode wires it to its advert scheduler.
+	SendAdvert func(flood bool)
+
 	// Multi-ack hooks. When both are non-nil, the "multi.acks" CLI key is
 	// registered, letting an admin set the number of redundant ACK copies sent
 	// over a known direct path (firmware multi_acks). The RoomNode wires these to
@@ -201,6 +205,7 @@ type NodeHooks struct {
 	SetFloodAdvertInterval func(uint8)
 	GetMultiAcks           func() int
 	SetMultiAcks           func(int)
+	SendAdvert             func(flood bool)
 }
 
 // SetNodeHooks installs node-level CLI hooks (advert intervals, multi-acks) and
@@ -215,6 +220,7 @@ func (s *Server) SetNodeHooks(h NodeHooks) {
 	s.cfg.SetFloodAdvertInterval = h.SetFloodAdvertInterval
 	s.cfg.GetMultiAcks = h.GetMultiAcks
 	s.cfg.SetMultiAcks = h.SetMultiAcks
+	s.cfg.SendAdvert = h.SendAdvert
 	s.cli = s.buildCLI()
 }
 

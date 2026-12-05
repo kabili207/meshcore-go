@@ -247,6 +247,10 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 			},
 		})
 	}
+	if send := s.cfg.SendAdvert; send != nil {
+		d.Command("advert", func([]string) string { send(true); return "OK" })
+		d.Command("advert.zerohop", func([]string) string { send(false); return "OK" })
+	}
 	if s.cfg.GetMultiAcks != nil && s.cfg.SetMultiAcks != nil {
 		d.Key("multi.acks", cli.ConfigKey{
 			Get: func() string { return strconv.Itoa(s.cfg.GetMultiAcks()) },

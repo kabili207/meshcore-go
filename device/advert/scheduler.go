@@ -122,10 +122,27 @@ func (s *Scheduler) Stop() {
 	}
 }
 
+// Delays firmware gives sendSelfAdvertisement.
+const (
+	// BootAdvertDelay holds the zero-hop advert repeaters and room servers
+	// send at startup (firmware main.cpp).
+	BootAdvertDelay = 16 * time.Second
+
+	// CLIAdvertDelay holds an advert requested over the CLI, so the CLI
+	// reply goes out first (firmware CommonCLI).
+	CLIAdvertDelay = 1500 * time.Millisecond
+)
+
 // SendNow triggers an immediate advertisement. If flood is true, sends a
 // flood advert and resets both timers. Otherwise sends a local (zero-hop)
 // advert and resets only the local timer.
 func (s *Scheduler) SendNow(flood bool) {
+	s.SendAfter(flood, 0)
+}
+
+// SendAfter is SendNow with the advert held in the send queue for delay
+// first, as firmware's sendSelfAdvertisement(delay_millis, flood) does.
+func (s *Scheduler) SendAfter(flood bool, delay time.Duration) {
 	pkt := s.build()
 	if pkt == nil {
 		s.log.Warn("failed to build advert for immediate send")
@@ -136,13 +153,13 @@ func (s *Scheduler) SendNow(flood bool) {
 	defer s.mu.Unlock()
 
 	if flood {
-		s.router.SendFlood(pkt)
-		s.log.Debug("sent immediate flood advert")
+		s.router.SendFloodWithKeyDelayed(pkt, [16]byte{}, delay)
+		s.log.Debug("sent immediate flood advert", "delay", delay)
 		s.resetFloodTimerLocked()
 		s.resetLocalTimerLocked()
 	} else {
-		s.router.SendZeroHop(pkt)
-		s.log.Debug("sent immediate local advert")
+		s.router.SendZeroHopDelayed(pkt, delay)
+		s.log.Debug("sent immediate local advert", "delay", delay)
 		s.resetLocalTimerLocked()
 	}
 }

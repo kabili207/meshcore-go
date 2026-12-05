@@ -324,3 +324,20 @@ func TestRoomCLI_SetNameRejectsBadChars(t *testing.T) {
 		t.Errorf("get name = %q, want Lobby unchanged", got)
 	}
 }
+
+// Firmware's CommonCLI gives the room server "advert" (flood) and
+// "advert.zerohop".
+func TestCLIAdvertCommands(t *testing.T) {
+	h := newTestHarness(t)
+	var sent []bool
+	h.server.SetNodeHooks(NodeHooks{SendAdvert: func(flood bool) { sent = append(sent, flood) }})
+
+	for _, cmd := range []string{"advert", "advert.zerohop"} {
+		if got := h.server.executeCLI(cmd); got != "OK" {
+			t.Errorf("%s = %q, want OK", cmd, got)
+		}
+	}
+	if len(sent) != 2 || !sent[0] || sent[1] {
+		t.Errorf("sent = %v, want [true false]", sent)
+	}
+}

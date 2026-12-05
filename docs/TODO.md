@@ -46,14 +46,10 @@ unsupported on purpose.
 
 ## Repeater and room server
 
-- **The room server has no on-demand `advert` CLI command.** The repeater has one,
-  and the room already has an advert scheduler.
 - **`setperm` can't add a new client by public key** in either role. It only
   changes existing clients and otherwise answers `ERR: client not found`.
 - **The room server's `get radio` returns the radio model.** Firmware returns
   `freq,bw,sf,cr`.
-- **Both send a flood advert on boot.** Firmware sends a zero-hop one
-  (`advertSched.SendNow(true)` in `device/node/repeater.go` and `room.go`).
 
 ## Timing
 
