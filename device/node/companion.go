@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/clock"
@@ -303,6 +304,29 @@ func (n *CompanionNode) AddChannel(key []byte) uint8 {
 // key.
 func (n *CompanionNode) SendChannelText(key []byte, text string) error {
 	return n.base.SendChannelText(key, text)
+}
+
+// SendChannelMessage sends text on a group channel as senderName, formatted
+// "<senderName>: <text>" the way firmware's BaseChatMesh::sendGroupMessage
+// does, so receivers show who sent it. The text is cut to fit
+// codec.MaxTextLen with the prefix, at a UTF-8 character boundary.
+func (n *CompanionNode) SendChannelMessage(key []byte, senderName, text string, opts GroupSendOptions) error {
+	prefix := senderName + ": "
+	return n.base.SendGroupText(key, prefix+truncateUTF8(text, codec.MaxTextLen-len(prefix)), opts)
+}
+
+// truncateUTF8 cuts s to at most n bytes without splitting a character.
+func truncateUTF8(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // ACKTracker returns the ACK tracker for manual tracking if needed.

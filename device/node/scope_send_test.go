@@ -2,7 +2,9 @@ package node
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
@@ -147,6 +149,57 @@ func TestSendText_WithScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertScope(t, lastOfType(t, ct.sent, codec.PayloadTypeTxtMsg), tc.want)
+		})
+	}
+}
+
+func sentGroupText(t *testing.T, ct *captureTransport, key []byte) (uint32, string) {
+	t.Helper()
+	grp, err := codec.ParseGroupPayload(lastOfType(t, ct.snapshot(), codec.PayloadTypeGrpTxt).Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt, err := crypto.DecryptGroupMessage(codec.PrependMAC(grp.MAC, grp.Ciphertext), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, _, msg, err := crypto.ParseGrpTxtPlaintext(pt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ts, msg
+}
+
+// Firmware's sendGroupMessage sends "<name>: <text>", cut to MAX_TEXT_LEN.
+func TestSendChannelMessage(t *testing.T) {
+	key := crypto.DefaultChannelKey
+	long := strings.Repeat("a", 150) + strings.Repeat("é", 10) // é is 2 bytes
+
+	tests := []struct {
+		name, sender, text, want string
+	}{
+		{"prefixed", "kabi", "hello", "kabi: hello"},
+		{"cut to fit", "kabi", strings.Repeat("x", 200), "kabi: " + strings.Repeat("x", codec.MaxTextLen-6)},
+		// 5 bytes of prefix leave 155, which ends inside the third é, so the
+		// cut backs up to 154.
+		{"cut at a character", "kab", long, "kab: " + strings.Repeat("a", 150) + "éé"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			comp, ct := newTestCompanion(t)
+			if err := comp.SendChannelMessage(key, tc.sender, tc.text, GroupSendOptions{Timestamp: 42}); err != nil {
+				t.Fatal(err)
+			}
+			ts, msg := sentGroupText(t, ct, key)
+			if msg != tc.want {
+				t.Errorf("sent %q, want %q", msg, tc.want)
+			}
+			if len(msg) > codec.MaxTextLen || !utf8.ValidString(msg) {
+				t.Errorf("sent %d bytes, valid UTF-8 %v", len(msg), utf8.ValidString(msg))
+			}
+			if ts != 42 {
+				t.Errorf("timestamp = %d, want 42", ts)
+			}
 		})
 	}
 }
