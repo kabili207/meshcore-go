@@ -1,13 +1,13 @@
 # Observer MQTT format
 
-meshcore-go has no observer publishing of its own yet. An observer reports every packet it
+`device/observer` publishes in the format below. An observer reports every packet it
 hears, plus a periodic status message, to an MQTT broker as JSON, for dashboards
 and analyzers. (`transport/mqtt` is something else: a packet bridge that carries
 mesh traffic between nodes.)
 
 This file compares the format as two uploaders produce it and two consumers read
-it, then picks the format a Go publisher should emit. It also covers the
-existing Go observer code in `meshcore-room-server` and `mesh-mqtt-server`.
+it, then picks the format a Go publisher should emit. It also covers the Go
+observer code in `meshcore-room-server` and `mesh-mqtt-server`.
 
 | Project | Role | Version read |
 |---|---|---|
@@ -214,23 +214,15 @@ Two gaps:
 
 No observer code. It would get observer support from the meshcore-go package.
 
-## Porting to meshcore-go
+## meshcore-go `device/observer`
 
-Tracked in [TODO.md](TODO.md). The corrected room-server publisher is the
-starting point.
+The room server's publisher, moved here so the room server, mesh-bridge and the
+examples share it. It isn't a `Transport`: feed `Publisher.OnPacket` from
+`Router.SetPacketMonitor`. Run one `Publisher` per broker, each with its own
+topic prefix, IATA and auth (password, `token` JWT, or `meshomatic` nonce).
 
-Move the publisher into meshcore-go (for example `observer/`) using the format
-above, so the room server, mesh-bridge and the examples share one
-implementation. It isn't a `Transport`. It subscribes with
-`Router.SetPacketMonitor`. Pieces:
-
-- Ordered structs for the packet and status messages.
-- The JWT, from `meshcore-room-server/observer/token.go`.
-- Multiple brokers, each with its own topic prefix, IATA and auth.
-- Optionally, an advert signature check before publishing
-  (`crypto.VerifyAdvert`), like the firmware's `mqtt.advert.verify`.
-
-About 500 to 700 lines plus tests.
+Not done: an optional advert signature check before publishing
+(`crypto.VerifyAdvert`), like the firmware's `mqtt.advert.verify`.
 
 `Packet.SNR` exists, but none of our transports carry RF data, so the
 SNR/RSSI/score fields stay omitted unless a future transport supplies them.

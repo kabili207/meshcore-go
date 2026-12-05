@@ -35,13 +35,6 @@ Relay and reply delays match firmware. Still missing:
   The `feat/kiss-modem` branch is the other side of that link: a KISS *transport*
   so a Go node can drive such a modem.
 
-## Observer
-
-- **Move the observer publisher into meshcore-go.** It lives in
-  meshcore-room-server, which already sends the format in
-  [OBSERVER_MQTT.md](OBSERVER_MQTT.md). Moving it lets mesh-bridge and other apps
-  share it.
-
 ## To verify
 
 - **Battery voltage in companion self telemetry.** It is encoded as CayenneLPP
@@ -68,6 +61,9 @@ Found while working here, but the fixes belong to other projects:
   `SetSendScope`/`ClearSendScope` calls in `sendToMeshCore`, and pass each
   mapping's `regionKey` per send through `BaseNode.SendGroupText`.
 
+- **meshcore-room-server** still has its own `observer/` package. Switch it to
+  `device/observer` (`RoomName` becomes `Name`, set `Model`, and adapt `Stats`)
+  and delete the copy.
 - **mesh-mqtt-server** only lets non-observer clients read `packets` and `status`
   (`pkg/hooks/meshcore_observer.go`), so tools can't subscribe to `raw` or
   `neighbors`.
