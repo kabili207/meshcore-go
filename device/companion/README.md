@@ -60,7 +60,8 @@ this package does not implement BLE.
 - **Channel messaging**: `SEND_CHANNEL_TXT_MSG` (replies `OK`, not `SENT`, since
   group sends are unacknowledged broadcasts) sends `"<name>: <text>"`, and
   incoming group messages arrive as `CHANNEL_MSG_RECV`. `SEND_CHANNEL_DATA`
-  floods a datagram through `SendChannelData`, and received datagrams arrive as
+  floods a datagram through `SendChannelData`, or sends it along the app's path
+  through `SendChannelDataPath`. Received datagrams arrive as
   `CHANNEL_DATA_RECV`.
 - **Remote admin gateway**: `SEND_LOGIN` → `LOGIN_SUCCESS` (via the `SendLogin`
   callback and the node's `LoginResponse` event) logs the app into a repeater or

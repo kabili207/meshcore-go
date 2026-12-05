@@ -76,6 +76,14 @@ type GroupSendOptions struct {
 	// Timestamp stamps a group text. Zero uses the node clock. Group data
 	// carries no timestamp.
 	Timestamp uint32
+
+	// Direct sends the packet along Path instead of flooding it, as firmware
+	// does for a channel datagram with an app-supplied path. PathLen is the
+	// wire path_len byte; zero reaches neighbors only. Scope and AsRelay are
+	// ignored for a direct send.
+	Direct  bool
+	PathLen uint8
+	Path    []byte
 }
 
 // SendChannelText sends a plain group text message on the channel identified by
@@ -118,7 +126,7 @@ func (b *BaseNode) SendGroupData(key []byte, dataType uint16, data []byte, opts 
 	return b.sendGroup(codec.PayloadTypeGrpData, key, plaintext, opts)
 }
 
-// sendGroup encrypts a group plaintext with the channel key and floods it.
+// sendGroup encrypts a group plaintext with the channel key and sends it.
 func (b *BaseNode) sendGroup(payloadType uint8, key, plaintext []byte, opts GroupSendOptions) error {
 	encrypted, err := crypto.EncryptGroupMessage(plaintext, key)
 	if err != nil {
@@ -129,6 +137,8 @@ func (b *BaseNode) sendGroup(payloadType uint8, key, plaintext []byte, opts Grou
 	pkt := codec.NewPacket(payloadType, codec.RouteTypeFlood, payload)
 
 	switch {
+	case opts.Direct:
+		b.Router.SendDirectPath(pkt, opts.PathLen, opts.Path, 0)
 	case opts.AsRelay && opts.Scope != nil:
 		b.Router.SendFloodAsRelayWithKey(pkt, *opts.Scope)
 	case opts.AsRelay:

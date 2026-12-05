@@ -137,13 +137,18 @@ func TestChannelDataQueued(t *testing.T) {
 }
 
 func TestSendChannelData(t *testing.T) {
-	var gotKey, gotData []byte
+	var gotKey, gotData, gotPath []byte
 	var gotType uint16
+	var gotPathLen uint8
 	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
 	s := NewServer(Config{
 		Node: node,
 		SendChannelData: func(_ context.Context, key []byte, dataType uint16, data []byte) error {
 			gotKey, gotType, gotData = key, dataType, bytes.Clone(data)
+			return nil
+		},
+		SendChannelDataPath: func(_ context.Context, _ []byte, pathLen uint8, path []byte, _ uint16, _ []byte) error {
+			gotPathLen, gotPath = pathLen, bytes.Clone(path)
 			return nil
 		},
 	})
@@ -153,7 +158,9 @@ func TestSendChannelData(t *testing.T) {
 		want []byte
 	}{
 		{"flood", []byte{serial.CmdSendChannelData, 0, 0xFF, 0x34, 0x12, 1, 2}, serial.EncodeOK()},
-		{"direct path", []byte{serial.CmdSendChannelData, 0, 1, 0xAA, 0x34, 0x12}, serial.EncodeErr(serial.ErrCodeUnsupportedCmd)},
+		{"direct path", []byte{serial.CmdSendChannelData, 0, 0x41, 0xAA, 0xBB, 0x34, 0x12, 9}, serial.EncodeOK()},
+		{"bad path len", []byte{serial.CmdSendChannelData, 0, 0xC1, 0xAA, 0x34, 0x12}, serial.EncodeErr(serial.ErrCodeIllegalArg)},
+		{"path cut short", []byte{serial.CmdSendChannelData, 0, 3, 0xAA, 0xBB}, serial.EncodeErr(serial.ErrCodeIllegalArg)},
 		{"reserved type", []byte{serial.CmdSendChannelData, 0, 0xFF, 0, 0}, serial.EncodeErr(serial.ErrCodeIllegalArg)},
 		{"no channel", []byte{serial.CmdSendChannelData, 5, 0xFF, 1, 0}, serial.EncodeErr(serial.ErrCodeNotFound)},
 		{"short", []byte{serial.CmdSendChannelData, 0, 0xFF}, serial.EncodeErr(serial.ErrCodeIllegalArg)},
@@ -166,5 +173,8 @@ func TestSendChannelData(t *testing.T) {
 	}
 	if !bytes.Equal(gotKey, crypto.DefaultChannelKey) || gotType != 0x1234 || !bytes.Equal(gotData, []byte{1, 2}) {
 		t.Errorf("sent key=%x type=%#x data=%x", gotKey, gotType, gotData)
+	}
+	if gotPathLen != 0x41 || !bytes.Equal(gotPath, []byte{0xAA, 0xBB}) {
+		t.Errorf("direct path_len=%#x path=%x, want 0x41 aabb", gotPathLen, gotPath)
 	}
 }

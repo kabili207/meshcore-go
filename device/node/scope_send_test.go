@@ -120,6 +120,21 @@ func TestSendGroupData_Scope(t *testing.T) {
 	assertScope(t, lastOfType(t, ct.snapshot(), codec.PayloadTypeGrpData), eu)
 }
 
+func TestSendGroupData_Direct(t *testing.T) {
+	node, _ := testNode(t)
+	ct := &captureTransport{}
+	node.Router.AddTransport(ct, transport.PacketSourceMQTT)
+
+	opts := GroupSendOptions{Direct: true, PathLen: 0x42, Path: []byte{0xA1, 0xA2, 0xB1, 0xB2}}
+	if err := node.SendGroupData(crypto.DefaultChannelKey, 0x1234, []byte{1, 2, 3}, opts); err != nil {
+		t.Fatal(err)
+	}
+	pkt := lastOfType(t, ct.snapshot(), codec.PayloadTypeGrpData)
+	if pkt.RouteType() != codec.RouteTypeDirect || pkt.PathLen != 0x42 || len(pkt.Path) != 4 {
+		t.Errorf("route %d path_len %#x path %x, want direct 0x42 a1a2b1b2", pkt.RouteType(), pkt.PathLen, pkt.Path)
+	}
+}
+
 func TestSendText_WithScope(t *testing.T) {
 	routerScope := router.TransportKeyFromRegion("#us")
 	eu := router.TransportKeyFromRegion("#eu")

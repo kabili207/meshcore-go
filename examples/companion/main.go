@@ -191,6 +191,9 @@ func run() error {
 		SendChannelData: func(_ context.Context, channelKey []byte, dataType uint16, data []byte) error {
 			return comp.Base().SendGroupData(channelKey, dataType, data, node.GroupSendOptions{})
 		},
+		SendChannelDataPath: func(_ context.Context, channelKey []byte, pathLen uint8, path []byte, dataType uint16, data []byte) error {
+			return comp.Base().SendGroupData(channelKey, dataType, data, node.GroupSendOptions{Direct: true, PathLen: pathLen, Path: path})
+		},
 		ApplySettings: func(st companion.Settings) {
 			r := comp.Base().Router
 			r.SetPathHashMode(st.PathHashMode)

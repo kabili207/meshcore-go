@@ -134,6 +134,12 @@ type Config struct {
 	// Without it, the command is unsupported.
 	SendChannelData func(ctx context.Context, channelKey []byte, dataType uint16, data []byte) error
 
+	// SendChannelDataPath, if set, sends CMD_SEND_CHANNEL_DATA along the app's
+	// direct path instead (pathLen is the wire path_len byte). BaseNode.SendGroupData
+	// with GroupSendOptions.Direct fits. Without it, a send with a path is
+	// unsupported.
+	SendChannelDataPath func(ctx context.Context, channelKey []byte, pathLen uint8, path []byte, dataType uint16, data []byte) error
+
 	// SendControlData, if set, sends CMD_SEND_CONTROL_DATA's payload zero-hop.
 	// BaseNode.SendControlData fits with a small adapter.
 	SendControlData func(ctx context.Context, data []byte) error
@@ -299,6 +305,7 @@ type Server struct {
 	sendChanMsg   func(ctx context.Context, channelKey []byte, senderName, text string, timestamp uint32) error
 	applySettings func(Settings)
 	sendChanData  func(ctx context.Context, channelKey []byte, dataType uint16, data []byte) error
+	sendChanPath  func(ctx context.Context, channelKey []byte, pathLen uint8, path []byte, dataType uint16, data []byte) error
 	hasConnection func(id core.MeshCoreID) bool
 	sendControl   func(ctx context.Context, data []byte) error
 	sendDiscovery func(ctx context.Context, to core.MeshCoreID) (uint32, time.Duration, error)
@@ -456,6 +463,7 @@ func NewServer(cfg Config) *Server {
 		sendChanMsg:   cfg.SendChannelMessage,
 		applySettings: cfg.ApplySettings,
 		sendChanData:  cfg.SendChannelData,
+		sendChanPath:  cfg.SendChannelDataPath,
 		hasConnection: cfg.HasConnection,
 		sendControl:   cfg.SendControlData,
 		sendDiscovery: cfg.SendPathDiscovery,
@@ -1712,23 +1720,33 @@ func encodeChannelDataRecv(qm queuedMessage) []byte {
 }
 
 // sendChannelData handles CMD_SEND_CHANNEL_DATA:
-// [cmd][channel_idx][path_len][path][data_type u16][data]. Only flood sends
-// (path_len 0xFF) are supported.
+// [cmd][channel_idx][path_len][path][data_type u16][data], where path_len
+// 0xFF floods.
 func (s *Server) sendChannelData(ss *session, payload []byte) error {
-	if s.sendChanData == nil {
+	if s.sendChanData == nil && s.sendChanPath == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
 	}
 	if len(payload) < 4 {
 		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
 	}
-	if payload[2] != serial.PathLenUnknown {
+	pathLen := payload[2]
+	flood := pathLen == serial.PathLenUnknown
+	i := 3
+	if !flood {
+		info := codec.PathInfoFromWireByte(pathLen)
+		if !info.IsValid() {
+			return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+		}
+		i += info.ByteLen()
+	}
+	if (flood && s.sendChanData == nil) || (!flood && s.sendChanPath == nil) {
 		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
 	}
-	if len(payload) < 5 {
+	if len(payload) < i+2 {
 		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
 	}
-	dataType := binary.LittleEndian.Uint16(payload[3:5])
-	data := payload[5:]
+	dataType := binary.LittleEndian.Uint16(payload[i : i+2])
+	data := payload[i+2:]
 	key := s.channelKey(payload[1])
 	switch {
 	case key == nil:
@@ -1736,7 +1754,13 @@ func (s *Server) sendChannelData(ss *session, payload []byte) error {
 	case dataType == 0, len(data) > codec.MaxGroupDataLength: // 0 is DATA_TYPE_RESERVED
 		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
 	}
-	if err := s.sendChanData(ss.ctx, key, dataType, data); err != nil {
+	var err error
+	if flood {
+		err = s.sendChanData(ss.ctx, key, dataType, data)
+	} else {
+		err = s.sendChanPath(ss.ctx, key, pathLen, payload[3:i], dataType, data)
+	}
+	if err != nil {
 		s.log.Warn("channel data send failed", "channel", payload[1], "error", err)
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
