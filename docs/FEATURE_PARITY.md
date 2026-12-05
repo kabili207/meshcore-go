@@ -117,9 +117,9 @@ A phone app can connect to a Go node today. `ListenAndServe` runs a TCP listener
 `'>'`/`'<'` + uint16-LE-length format the firmware uses on USB serial and, as of
 v1.17, on Ethernet — so the same client code works against either.
 
-**Implemented:** 47 of the 59 `CMD_*` codes are dispatched, with an offline message
-queue drained by `CMD_SYNC_NEXT_MESSAGE` and unsolicited pushes to connected
-sessions. Unknown opcodes return `ERR_CODE_UNSUPPORTED_CMD`. This includes the v1.18
+**Implemented:** 56 of the 59 `CMD_*` codes are dispatched (all but the three
+hardware commands), with an offline message queue drained by
+`CMD_SYNC_NEXT_MESSAGE` and unsolicited pushes to connected sessions. Unknown opcodes return `ERR_CODE_UNSUPPORTED_CMD`. This includes the v1.18
 companion CLI (`CMD_RUN_CLI_COMMAND`), `CMD_SEND_BINARY_REQ` and `CMD_SEND_ANON_REQ`,
 with replies and unmatched responses forwarded as `PUSH_CODE_BINARY_RESPONSE`, and
 login failures pushed as `PUSH_CODE_LOGIN_FAIL`.
