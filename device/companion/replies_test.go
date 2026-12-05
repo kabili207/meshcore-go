@@ -2,10 +2,13 @@ package companion
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
 	"strings"
 	"testing"
 
 	"github.com/kabili207/meshcore-go/core"
+	"github.com/kabili207/meshcore-go/core/clock"
 	"github.com/kabili207/meshcore-go/core/codec/serial"
 	"github.com/kabili207/meshcore-go/device/contact"
 )
@@ -58,5 +61,52 @@ func TestSetAdvertNameCapped(t *testing.T) {
 	collectResponses(t, s, cmd(append([]byte{serial.CmdSetAdvertName}, strings.Repeat("n", 40)...)...))
 	if got := s.Name(); len(got) != maxNameLen {
 		t.Errorf("name is %d bytes, want %d", len(got), maxNameLen)
+	}
+}
+
+// Firmware MyMesh CMD_SIGN_*: START announces the 8 KiB limit, DATA chunks
+// append, FINISH returns the Ed25519 signature over everything appended.
+func TestSignSequence(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
+	s := NewServer(Config{Node: node, Sign: func(d []byte) []byte { return ed25519.Sign(priv, d) }})
+
+	resp := collectResponses(t, s, bytes.Join([][]byte{
+		cmd(serial.CmdSignFinish),
+		cmd(serial.CmdSignStart),
+		cmd(append([]byte{serial.CmdSignData}, "hello "...)...),
+		cmd(append([]byte{serial.CmdSignData}, "world"...)...),
+		cmd(serial.CmdSignFinish),
+		cmd(append([]byte{serial.CmdSignData}, "late"...)...),
+	}, nil))
+	if !bytes.Equal(resp[0], serial.EncodeErr(serial.ErrCodeBadState)) {
+		t.Errorf("finish before start = %x, want BAD_STATE", resp[0])
+	}
+	if !bytes.Equal(resp[1], []byte{serial.RespCodeSignStart, 0, 0, 0x20, 0, 0}) {
+		t.Errorf("SIGN_START = %x, want max 8192", resp[1])
+	}
+	sig := resp[4]
+	if sig[0] != serial.RespCodeSignature || !ed25519.Verify(pub, []byte("hello world"), sig[1:]) {
+		t.Errorf("SIGNATURE %x does not verify over the appended data", sig)
+	}
+	if !bytes.Equal(resp[5], serial.EncodeErr(serial.ErrCodeBadState)) {
+		t.Errorf("data after finish = %x, want BAD_STATE", resp[5])
+	}
+}
+
+func TestSignDataTooLong(t *testing.T) {
+	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
+	s := NewServer(Config{Node: node, Sign: func(d []byte) []byte { return make([]byte, 64) }})
+	var out bytes.Buffer
+	ss := &session{srv: s, w: &out, ctx: context.Background()}
+	_ = s.signCmd(ss, []byte{serial.CmdSignStart})
+	ss.signData = ss.signData[:maxSignDataLen-1]
+	_ = s.signCmd(ss, []byte{serial.CmdSignData, 1, 2})
+	frames := decodeFrames(&out)
+	if !bytes.Equal(frames[1], serial.EncodeErr(serial.ErrCodeTableFull)) {
+		t.Errorf("overflowing chunk = %x, want TABLE_FULL", frames[1])
 	}
 }

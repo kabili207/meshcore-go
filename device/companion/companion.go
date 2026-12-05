@@ -145,6 +145,11 @@ type Config struct {
 	// small adapter.
 	SendPathDiscovery func(ctx context.Context, to core.MeshCoreID) (tag uint32, estTimeout time.Duration, err error)
 
+	// Sign, if set, signs data with the node's identity key for the
+	// CMD_SIGN_START, CMD_SIGN_DATA and CMD_SIGN_FINISH sequence.
+	// BaseNode.Sign fits.
+	Sign func(data []byte) []byte
+
 	// HasConnection and Logout, if set, answer CMD_HAS_CONNECTION and
 	// CMD_LOGOUT from the node's keep-alive connections to servers it logged
 	// into. CompanionNode.IsConnected and CompanionNode.Logout fit. Without
@@ -287,6 +292,7 @@ type Server struct {
 	hasConnection func(id core.MeshCoreID) bool
 	sendControl   func(ctx context.Context, data []byte) error
 	sendDiscovery func(ctx context.Context, to core.MeshCoreID) (uint32, time.Duration, error)
+	sign          func(data []byte) []byte
 	logout        func(id core.MeshCoreID)
 	sendLogin     func(ctx context.Context, to core.MeshCoreID, password string) error
 	sendStatus    func(ctx context.Context, to core.MeshCoreID) error
@@ -441,6 +447,7 @@ func NewServer(cfg Config) *Server {
 		hasConnection: cfg.HasConnection,
 		sendControl:   cfg.SendControlData,
 		sendDiscovery: cfg.SendPathDiscovery,
+		sign:          cfg.Sign,
 		logout:        cfg.Logout,
 		sendLogin:     cfg.SendLogin,
 		sendStatus:    cfg.SendStatus,
@@ -565,6 +572,8 @@ type session struct {
 	rxLogMu   sync.Mutex
 	rxLogs    [][]byte
 	rxLogWake chan struct{}
+
+	signData []byte // data collected for CMD_SIGN_FINISH; nil when not signing
 }
 
 // send frames a payload as a device->app frame and writes it.
@@ -787,6 +796,9 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 
 	case serial.CmdSendChannelData:
 		return s.sendChannelData(ss, payload)
+
+	case serial.CmdSignStart, serial.CmdSignData, serial.CmdSignFinish:
+		return s.signCmd(ss, payload)
 
 	case serial.CmdSendControlData:
 		return s.sendControlData(ss, payload)
@@ -1701,6 +1713,42 @@ func (s *Server) sendChannelData(ss *session, payload []byte) error {
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
 	return ss.send(serial.EncodeOK())
+}
+
+// maxSignDataLen is firmware's MAX_SIGN_DATA_LEN.
+const maxSignDataLen = 8 * 1024
+
+// signCmd handles the signing sequence: SIGN_START replies with the most data
+// it accepts, each SIGN_DATA appends a chunk, and SIGN_FINISH replies with the
+// signature (firmware MyMesh CMD_SIGN_*).
+func (s *Server) signCmd(ss *session, payload []byte) error {
+	if s.sign == nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	switch payload[0] {
+	case serial.CmdSignStart:
+		ss.signData = make([]byte, 0, maxSignDataLen)
+		b := []byte{serial.RespCodeSignStart, 0}
+		return ss.send(binary.LittleEndian.AppendUint32(b, maxSignDataLen))
+	case serial.CmdSignData:
+		switch {
+		case len(payload) < 2:
+			return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+		case ss.signData == nil:
+			return ss.send(serial.EncodeErr(serial.ErrCodeBadState))
+		case len(ss.signData)+len(payload)-1 > maxSignDataLen:
+			return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+		}
+		ss.signData = append(ss.signData, payload[1:]...)
+		return ss.send(serial.EncodeOK())
+	default:
+		if ss.signData == nil {
+			return ss.send(serial.EncodeErr(serial.ErrCodeBadState))
+		}
+		sig := s.sign(ss.signData)
+		ss.signData = nil
+		return ss.send(append([]byte{serial.RespCodeSignature}, sig...))
+	}
 }
 
 // sendControlData handles CMD_SEND_CONTROL_DATA: [cmd][data], where data's

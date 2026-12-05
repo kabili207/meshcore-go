@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"errors"
 
 	"github.com/kabili207/meshcore-go/core/codec"
@@ -22,4 +23,10 @@ func (b *BaseNode) SendControlData(data []byte) error {
 	pkt := codec.NewPacket(codec.PayloadTypeControl, codec.RouteTypeDirect, bytes.Clone(data))
 	b.Router.SendZeroHop(pkt)
 	return nil
+}
+
+// Sign signs data with the node's identity key, as firmware's companion does
+// for CMD_SIGN_FINISH.
+func (b *BaseNode) Sign(data []byte) []byte {
+	return ed25519.Sign(b.privateKey, data)
 }

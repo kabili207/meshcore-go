@@ -75,6 +75,8 @@ this package does not implement BLE.
   a relay-hash path (per-hop SNRs). `SEND_PATH_DISCOVERY_REQ` →
   `PATH_DISCOVERY_RESPONSE` floods a request to a contact and reports the
   routes both ways.
+- **Signing**: `SIGN_START`, `SIGN_DATA` and `SIGN_FINISH` sign up to 8 KiB
+  with the node's key through the `Sign` callback.
 - **Control data**: `SEND_CONTROL_DATA` sends app control data zero-hop, and
   zero-hop control data from neighbors is pushed as `CONTROL_DATA`.
 - **Packet log**: `MonitorPacket` sends every received packet as `LOG_RX_DATA`

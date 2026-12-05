@@ -239,6 +239,7 @@ func run() error {
 		SendPathDiscovery: func(_ context.Context, to core.MeshCoreID) (uint32, time.Duration, error) {
 			return comp.SendPathDiscoveryReq(to)
 		},
+		Sign:          comp.Base().Sign,
 		HasConnection: comp.IsConnected,
 		Logout:        comp.Logout,
 		SendSelfAdvert: func(_ context.Context, appData *codec.AdvertAppData, flood bool, scope router.TransportKey) error {
