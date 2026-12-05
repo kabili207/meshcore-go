@@ -109,15 +109,18 @@ A phone app can connect to a Go node today. `ListenAndServe` runs a TCP listener
 `'>'`/`'<'` + uint16-LE-length format the firmware uses on USB serial and, as of
 v1.17, on Ethernet — so the same client code works against either.
 
-**Implemented:** 41 of the 59 `CMD_*` codes are dispatched, with an offline message
+**Implemented:** 47 of the 59 `CMD_*` codes are dispatched, with an offline message
 queue drained by `CMD_SYNC_NEXT_MESSAGE` and unsolicited pushes to connected
 sessions. Unknown opcodes return `ERR_CODE_UNSUPPORTED_CMD`. This includes the v1.18
 companion CLI (`CMD_RUN_CLI_COMMAND`), `CMD_SEND_BINARY_REQ` and `CMD_SEND_ANON_REQ`,
 with replies and unmatched responses forwarded as `PUSH_CODE_BINARY_RESPONSE`, and
 login failures pushed as `PUSH_CODE_LOGIN_FAIL`.
 
-`CMD_SET_OTHER_PARAMS` is only partly handled, and 14 of the undispatched codes
-are real gaps. Both are listed in [TODO.md](TODO.md).
+Sends go through the chat layer when the optional callbacks are set: DMs report
+the real ACK hash and timeout, channel messages carry the node name, and the
+app's path hash mode, multi-ACK, auto-add and radio settings reach the node.
+
+The remaining gaps are listed in [TODO.md](TODO.md).
 
 **N/A by design:** BLE transport itself (Go speaks the framing, not GATT), radio/tx/
 tuning/BLE-pin/GPS/buzzer prefs.

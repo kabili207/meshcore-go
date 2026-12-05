@@ -39,8 +39,13 @@ this package does not implement BLE.
   (core/radio/packets, wired to the router's packet counters), radio config
   (`SET_RADIO_PARAMS` / `SET_RADIO_TX_POWER` update the params reported in
   `SELF_INFO`, `GET`/`SET_TUNING_PARAMS`), auto-add config
-  (`GET`/`SET_AUTOADD_CONFIG`), custom vars and advert-path reads, and the
-  advert name and location setters.
+  (`GET`/`SET_AUTOADD_CONFIG`), path hash mode (`SET_PATH_HASH_MODE`, reported
+  in `DEVICE_INFO`), the `SET_OTHER_PARAMS` preferences (reported in
+  `SELF_INFO`), custom vars, and the advert name and location setters. With
+  `ApplySettings` set, settings that affect the mesh (radio, path hash mode,
+  multi-ACKs, auto-add) reach the node at startup and on every change.
+- **Advert paths**: `GET_ADVERT_PATH` answers from the inbound paths of the last
+  16 nodes heard, as firmware does.
 - **Self advert**: `SEND_SELF_ADVERT`, zero-hop or flooded in the default
   scope, through the `SendSelfAdvert` callback. The location is included when
   the app shares it (`SET_OTHER_PARAMS`).
@@ -48,10 +53,15 @@ this package does not implement BLE.
   resolved as firmware does and handed to the `SetFloodScope` callback.
 - **Direct messaging**: `SEND_TXT_MSG` → `SENT` with a `SEND_CONFIRMED` push on
   delivery, and incoming DMs delivered through the `MSG_WAITING` →
-  `SYNC_NEXT_MESSAGE` queue as `CONTACT_MSG_RECV`.
+  `SYNC_NEXT_MESSAGE` queue as `CONTACT_MSG_RECV`. Through `SendMessage`, `SENT`
+  carries the real ACK hash and timeout and the app's timestamp is kept, so
+  retries match firmware. Signed messages (room server posts) carry the author's
+  4-byte key prefix before the text.
 - **Channel messaging**: `SEND_CHANNEL_TXT_MSG` (replies `OK`, not `SENT`, since
-  group sends are unacknowledged broadcasts) and incoming group messages as
-  `CHANNEL_MSG_RECV`.
+  group sends are unacknowledged broadcasts) sends `"<name>: <text>"`, and
+  incoming group messages arrive as `CHANNEL_MSG_RECV`. `SEND_CHANNEL_DATA`
+  floods a datagram through `SendChannelData`, and received datagrams arrive as
+  `CHANNEL_DATA_RECV`.
 - **Remote admin gateway**: `SEND_LOGIN` → `LOGIN_SUCCESS` (via the `SendLogin`
   callback and the node's `LoginResponse` event) logs the app into a repeater or
   room server. Admin CLI then rides the messaging path: the app sends commands
@@ -60,8 +70,8 @@ this package does not implement BLE.
   `STATUS_RESPONSE` (via `SendStatus` and the `StatusResponse` event) forwards a
   repeater's `RepeaterStats` blob for the app's health view, and
   `SEND_TELEMETRY_REQ` → `TELEMETRY_RESPONSE` forwards a remote node's
-  CayenneLPP telemetry (a self request replies immediately, empty on a node
-  without sensors), and `SEND_TRACE_PATH` → `TRACE_DATA` runs a traceroute along
+  CayenneLPP telemetry (a self request replies immediately with the battery
+  voltage), and `SEND_TRACE_PATH` → `TRACE_DATA` runs a traceroute along
   a relay-hash path (per-hop SNRs).
 - **Packet log**: `MonitorPacket` sends every received packet as `LOG_RX_DATA`
   when passed to `Router.SetPacketMonitor`. Apps use it for relay routes and
@@ -70,9 +80,11 @@ this package does not implement BLE.
 - **Live contact updates**: `NEW_ADVERT` (a first-seen node, sent as the full
   contact frame) and `ADVERT` (a re-heard node) are pushed automatically from the
   node's advert events, so the app's contact list updates without a manual
-  refresh. `CONTACT_DELETED`, `PATH_UPDATED`, and `CONTACTS_FULL` are available
-  as `Notify*` methods to wire to whatever signal you have (the example wires
-  `CONTACT_DELETED` to the contact store's eviction callback).
+  refresh. A node that wasn't stored (manual add, too many hops, store full) is
+  still reported as `NEW_ADVERT`. `PATH_UPDATED` and `CONTACTS_FULL` are pushed
+  from the node's `ContactPathUpdated` and `ContactsFull` events.
+  `CONTACT_DELETED` is available as `NotifyContactDeleted` (the example wires it
+  to the contact store's eviction callback).
 
 Commands that are not implemented return `RESP_CODE_ERR / UNSUPPORTED_CMD`, which
 the app reads as an old-firmware feature gate and degrades gracefully.
@@ -111,20 +123,26 @@ srv := companion.NewServer(companion.Config{
     // Deliver incoming messages: wire the server's handler to the node's events.
     Events: func(h func(evt any)) { comp.OnEvent(h) },
 
-    // Outgoing direct message; return whether it went via flood, and invoke
-    // onAck when the recipient acknowledges (drives SEND_CONFIRMED).
-    SendDM: func(ctx context.Context, to core.MeshCoreID, text string, txtType, attempt uint8, onAck func()) (bool, error) {
-        ct := comp.Base().Contacts().GetByPubKey(to)
-        flood := ct == nil || !ct.HasDirectPath()
-        err := comp.SendText(ctx, to, text,
-            node.WithTxtType(txtType), node.WithAttempt(attempt), node.WithOnACK(onAck))
-        return flood, err
+    // Outgoing direct message. OnACK drives SEND_CONFIRMED.
+    SendMessage: func(_ context.Context, to core.MeshCoreID, req companion.MessageRequest) (companion.MessageResult, error) {
+        res, err := comp.SendMessage(to, req.Text, node.MessageOptions{
+            TxtType: req.TxtType, Timestamp: req.Timestamp, Attempt: req.Attempt, OnACK: req.OnACK,
+        })
+        return companion.MessageResult(res), err
     },
 
     // Outgoing channel message. The server resolves the channel index to its
-    // key from its channel table and passes the key here.
-    SendChannel: func(_ context.Context, channelKey []byte, text string) error {
-        return comp.SendChannelText(channelKey, text)
+    // key and passes its current name.
+    SendChannelMessage: func(_ context.Context, channelKey []byte, name, text string, ts uint32) error {
+        return comp.SendChannelMessage(channelKey, name, text, node.GroupSendOptions{Timestamp: ts})
+    },
+
+    // Settings the app changes that the node acts on.
+    ApplySettings: func(st companion.Settings) {
+        comp.Base().Router.SetPathHashMode(st.PathHashMode)
+        comp.Base().SetExtraAckTransmits(int(st.MultiAcks))
+        policy := node.AutoAddPolicy(st.AutoAddPolicy())
+        comp.SetAutoAddPolicy(&policy)
     },
 })
 
@@ -134,8 +152,10 @@ go srv.ListenAndServe(ctx, "127.0.0.1:5000")
 `Identity` supplies everything the node doesn't model itself: radio params
 (reported in `SELF_INFO`), firmware strings, GPS, battery, and storage. Sensible
 defaults are filled in (firmware version code 13 / "v1.16.0", 4200 mV battery,
-Public channel present). Leave `SendDM` / `SendChannel` / `Events` nil to run a
+Public channel present). Leave the send callbacks and `Events` nil to run a
 read-only server, in which case the corresponding commands return an error.
+`SendDM` and `SendChannel` are older, simpler forms of `SendMessage` and
+`SendChannelMessage`, used when the newer ones are unset.
 
 A runnable example lives in `examples/companion`.
 
@@ -193,7 +213,9 @@ comment in `core/codec/serial` restates this so future send handlers match it.
 
 - **One app at a time.** The incoming-message queue is shared across
   connections and drained by `SYNC_NEXT_MESSAGE`, which matches the firmware's
-  single-queue model. Multiple simultaneous apps would race to drain it.
+  single-queue model. Multiple simultaneous apps would race to drain it. It
+  holds 16 messages, firmware's limit, and drops the oldest channel message
+  first when full.
 - **Message routing fields.** Incoming messages report the packet's `path_len`
   when flooded and `0xFF` when direct, as firmware does. `snr` is whatever the
   transport recorded, which is 0 for the serial, MQTT and UDP transports.

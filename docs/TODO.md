@@ -13,32 +13,26 @@ firmware release was analyzed, see [UPGRADE_1.17.md](UPGRADE_1.17.md) and
 
 Partly handled:
 
-- **`CMD_SET_OTHER_PARAMS`** keeps only the advert location policy. Manual
-  contact adds, telemetry modes and multi-acks are dropped, and `SELF_INFO`
-  reports them as zero.
+- **`CMD_SEND_CHANNEL_DATA`** floods only. A send with an app-supplied path
+  returns `ERR_CODE_UNSUPPORTED_CMD`.
+- **`CMD_LOGOUT` and `CMD_HAS_CONNECTION`** answer `OK` and `NOT_FOUND` without
+  looking at the node's keep-alive connections (`CompanionNode.IsConnected`).
 
 Not handled at all (`ERR_CODE_UNSUPPORTED_CMD`), roughly by priority:
 
-- **`CMD_SEND_CHANNEL_DATA`, `CMD_SEND_CONTROL_DATA`, `CMD_SEND_PATH_DISCOVERY_REQ`.**
-  `BaseNode` can already send all three. For channel data, use firmware v1.18's
-  limit, `codec.MaxGroupDataLength` (165), and reply `ERR_CODE_ILLEGAL_ARG` past it.
-- **`CMD_SET_PATH_HASH_MODE`.** The router supports it.
-- **`CMD_LOGOUT`, `CMD_HAS_CONNECTION`.**
+- **`CMD_SEND_CONTROL_DATA`, `CMD_SEND_PATH_DISCOVERY_REQ`.** `BaseNode` can
+  already send both.
 - **`CMD_SIGN_START` / `CMD_SIGN_DATA` / `CMD_SIGN_FINISH`.**
 - **`CMD_SEND_RAW_DATA`, `CMD_SEND_RAW_PACKET`.** Since v1.18, raw data's byte 1 is
   an encoded path length (hash size in the top 2 bits, hop count in the low 6),
   validated like any path.
 - **`CMD_SET_CUSTOM_VAR`.** The getter exists.
-- **`CMD_EXPORT_PRIVATE_KEY` / `CMD_IMPORT_PRIVATE_KEY`.** Needs a deliberate
-  decision first, since it moves private keys over the wire.
+- **`CMD_IMPORT_PRIVATE_KEY`.** Needs a deliberate decision first, since it moves
+  private keys over the wire. `CMD_EXPORT_PRIVATE_KEY` answers
+  `RESP_CODE_DISABLED`, as firmware built without key export does.
 
-Hardware commands (`CMD_REBOOT`, `CMD_FACTORY_RESET`, `CMD_SET_DEVICE_PIN`,
-`CMD_GET_ALLOWED_REPEAT_FREQ`) stay unsupported on purpose.
-
-Other:
-
-- **The offline message queue is unbounded.** Firmware keeps 16. A companion that
-  no app ever connects to stores every DM and channel message it hears.
+Hardware commands (`CMD_REBOOT`, `CMD_FACTORY_RESET`, `CMD_SET_DEVICE_PIN`) stay
+unsupported on purpose.
 
 ## Repeater and room server
 
