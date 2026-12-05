@@ -17,7 +17,7 @@ behind the implementation; when in doubt, trust the code and fix this file.
 Two structural facts shape everything:
 
 1. The Go node is **transport-attached** (MQTT / serial / UDP), not a LoRa radio
-   driver. Radio tuning, TX power, CAD, GPS, display/UI, and sleep have no target in
+   driver. Radio tuning, TX power, GPS, display/UI, and sleep have no target in
    Go. These are **N/A by design**, not gaps.
 2. The firmware companion is a **phone bridge**: it exposes a serial/BLE frame
    protocol, and the real chat client is a phone app. Go implements **both** sides —
@@ -29,7 +29,7 @@ Two structural facts shape everything:
 | Role | Firmware | Go | Overall parity |
 |---|---|---|---|
 | Companion / chat | `companion_radio` | `device/node/companion.go` + `device/companion` | Strong, both mesh and frame protocol |
-| Repeater | `simple_repeater` | `device/node/repeater.go` | Strong; relay delays, no airtime budget/CSMA |
+| Repeater | `simple_repeater` | `device/node/repeater.go` | Strong; relay delays and airtime budget |
 | Room server | `simple_room_server` | `device/room/*` | Strong |
 | Sensor | `simple_sensor` | none | Wire format + telemetry only |
 | KISS modem | `kiss_modem` | none | Not started |
@@ -57,8 +57,15 @@ firmware:
 - **Replies:** responses wait 300ms, CLI replies 600ms (300ms on the room server),
   text ACKs 200ms.
 
-The airtime budget, CAD and the SNR-weighted receive delay are not implemented
-(see [TODO.md](TODO.md)), so a Go node fronting real RF has no duty-cycle limit.
+- **Airtime budget:** queued sends are held to a duty cycle of 1/(1+`af`) over an
+  hour, charged with each packet's estimated airtime (`Router.SetAirtimeFactor`).
+  The repeater and companion default to firmware's `af` 1.0 (50%); the router
+  alone has no limit. The `af` and `dutycycle` CLI keys set it.
+- **Channel sensing:** a transport implementing `transport.ChannelSensor` holds
+  sends while its channel is busy, rechecking every 200ms and giving up after 4s,
+  as firmware's CAD does. None of the bundled transports can sense yet.
+
+The SNR-weighted receive delay is not implemented (see [TODO.md](TODO.md)).
 
 **Reply scoping** matches firmware: a flooded reply mirrors the request's transport
 scope, falls back to `Config.DefaultReplyScope`, and only goes un-scoped when the
@@ -243,5 +250,5 @@ where it was decided.
   rate limiting, discovery, and opt-in persistence.
 - Room server: functionally close to firmware, on a single dispatch path.
 - Sensor and KISS modem: not started.
-- Systemic: no airtime budget, duty-cycle limit or CSMA, which would matter if a
-  LoRa radio transport were ever added.
+- Systemic: the SNR-weighted receive delay is missing, which would only matter if
+  a LoRa radio transport were ever added.

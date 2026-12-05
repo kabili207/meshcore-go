@@ -170,6 +170,7 @@ func NewRepeater(cfg RepeaterConfig) (*RepeaterNode, error) {
 	// Firmware's repeater relay delay defaults (txdelay, direct.txdelay).
 	base.Router.SetTxDelayFactor(0.5)
 	base.Router.SetDirectTxDelayFactor(0.3)
+	base.Router.SetAirtimeFactor(1) // firmware's af default, a 50% duty cycle
 	base.Router.SetRadio(cfg.Radio)
 
 	// Build advert scheduler. Keep the AppData pointer so CLI "set name/lat/lon"

@@ -180,6 +180,9 @@ func (n *RepeaterNode) buildCLI() *cli.Dispatcher {
 		},
 	})
 	d.Key("freq", cli.ConfigKey{Get: func() string { return cli.Ftoa(float32(r.Radio().FrequencyMHz)) }})
+	af, dutyCycle := cli.AirtimeKeys(r.GetAirtimeFactor, r.SetAirtimeFactor)
+	d.Key("af", af)
+	d.Key("dutycycle", dutyCycle)
 	d.Key("txdelay", delayFactorKey(r.GetTxDelayFactor, r.SetTxDelayFactor))
 	d.Key("direct.txdelay", delayFactorKey(r.GetDirectTxDelayFactor, r.SetDirectTxDelayFactor))
 	d.Key("owner.info", cli.ConfigKey{

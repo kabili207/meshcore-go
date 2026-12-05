@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -42,4 +44,36 @@ func Ftoa3(f float32) string {
 	s := strconv.Itoa(int(w)) + "." + strconv.Itoa(int(1000 + d))[1:]
 	s = strings.TrimRight(s, "0")
 	return strings.TrimSuffix(s, ".")
+}
+
+// AirtimeKeys returns firmware's "af" and "dutycycle" keys, two views of one
+// airtime factor: the duty cycle is 100/(af+1) percent.
+func AirtimeKeys(get func() float64, set func(float64)) (af, dutyCycle ConfigKey) {
+	af = ConfigKey{
+		Get: func() string { return Ftoa(float32(get())) },
+		Set: func(v string) error {
+			f, err := strconv.ParseFloat(v, 64)
+			if err != nil || f < 0 || f > 9 {
+				return errors.New("af must be 0-9")
+			}
+			set(f)
+			return nil
+		},
+	}
+	dutyCycle = ConfigKey{
+		Get: func() string {
+			dc := float32(100 / (get() + 1))
+			whole := int(dc)
+			return fmt.Sprintf("%d.%d%%", whole, int((dc-float32(whole))*10+0.5))
+		},
+		Set: func(v string) error {
+			dc, err := strconv.ParseFloat(strings.TrimSuffix(v, "%"), 64)
+			if err != nil || dc < 1 || dc > 100 {
+				return errors.New("dutycycle must be 1-100")
+			}
+			set(100/dc - 1)
+			return nil
+		},
+	}
+	return af, dutyCycle
 }

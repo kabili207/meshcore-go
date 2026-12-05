@@ -141,6 +141,10 @@ type Config struct {
 	// path are dropped before forwarding.
 	LoopDetect int
 
+	// AirtimeFactor caps this node's transmit duty cycle at 1/(1+AirtimeFactor),
+	// firmware's af. Default: 0, no cap. See SetAirtimeFactor.
+	AirtimeFactor float64
+
 	// DrainInterval is how often the queue drain goroutine checks for ready
 	// packets. Default: 10ms. Only used when Start() is called.
 	DrainInterval time.Duration
@@ -206,6 +210,7 @@ type settings struct {
 	MaxAdvertFloodHops   int
 	ForwardPackets       bool
 	RegionMap            *RegionMap
+	AirtimeFactor        float64
 }
 
 // Router handles packet routing and forwarding for a MeshCore node.
@@ -288,6 +293,7 @@ func New(cfg Config) *Router {
 		MaxAdvertFloodHops:   cfg.MaxAdvertFloodHops,
 		ForwardPackets:       cfg.ForwardPackets,
 		RegionMap:            cfg.RegionMap,
+		AirtimeFactor:        max(cfg.AirtimeFactor, 0),
 	})
 	return r
 }
@@ -336,24 +342,40 @@ func (r *Router) drainLoop(ctx context.Context, interval time.Duration) {
 	defer close(r.drainDone)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var gate txGate
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			for {
-				entry := r.queue.Pop()
-				if entry == nil {
-					break
-				}
-				if entry.SendToAll {
-					r.broadcastToAllTransports(entry.Packet)
-				} else {
-					r.broadcastToTransports(entry.Packet, entry.ExcludeSource)
-				}
-				r.notifyMonitor(entry.Packet, transport.PacketSourceLocal)
-			}
+			r.drainReady(&gate)
 		}
+	}
+}
+
+// drainReady sends every packet that is ready and that the transmit gate lets
+// through.
+func (r *Router) drainReady(gate *txGate) {
+	for r.queue.HasReady() {
+		set := r.settings()
+		ok, cadTimeout := gate.ready(time.Now(), set.AirtimeFactor, set.Radio.Airtime(maxTransUnit), r.channelBusy)
+		if !ok {
+			return
+		}
+		if cadTimeout {
+			r.log.Warn("channel busy too long, sending anyway", "busy_for", CADMaxBusy)
+		}
+		entry := r.queue.Pop()
+		if entry == nil {
+			return
+		}
+		if entry.SendToAll {
+			r.broadcastToAllTransports(entry.Packet)
+		} else {
+			r.broadcastToTransports(entry.Packet, entry.ExcludeSource)
+		}
+		r.notifyMonitor(entry.Packet, transport.PacketSourceLocal)
+		gate.charge(time.Now(), set.AirtimeFactor, packetAirtime(set.Radio, entry.Packet))
 	}
 }
 

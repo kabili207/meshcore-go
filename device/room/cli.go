@@ -218,6 +218,9 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 		Get: func() string { return strconv.Itoa(s.cfg.Router.GetMaxUnscopedFloodHops()) },
 		Set: func(v string) error { return setHops(v, s.cfg.Router.SetMaxUnscopedFloodHops) },
 	})
+	af, dutyCycle := cli.AirtimeKeys(s.cfg.Router.GetAirtimeFactor, s.cfg.Router.SetAirtimeFactor)
+	d.Key("af", af)
+	d.Key("dutycycle", dutyCycle)
 	d.Key("owner.info", cli.ConfigKey{
 		Get: func() string { return s.cfg.OwnerInfo },
 		Set: func(v string) error { s.cfg.OwnerInfo = v; return nil },

@@ -973,6 +973,22 @@ func TestTuningParamsRoundtrip(t *testing.T) {
 	}
 }
 
+// Firmware's companion starts at af 1.0, and a new af reaches the node.
+func TestTuningParamsAirtimeFactor(t *testing.T) {
+	var applied uint32
+	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
+	s := NewServer(Config{Node: node, ApplySettings: func(st Settings) { applied = st.AirtimeFactor }})
+	if applied != 1000 {
+		t.Errorf("default af %d, want 1000", applied)
+	}
+	pl := binary.LittleEndian.AppendUint32([]byte{serial.CmdSetTuningParams}, 0)
+	pl = binary.LittleEndian.AppendUint32(pl, 3000)
+	collectResponses(t, s, cmd(pl...))
+	if applied != 3000 {
+		t.Errorf("applied af %d after SET_TUNING_PARAMS, want 3000", applied)
+	}
+}
+
 func TestGetCustomVarsEmpty(t *testing.T) {
 	s, _ := newTestServer()
 	resp := collectResponses(t, s, cmd(serial.CmdGetCustomVars))

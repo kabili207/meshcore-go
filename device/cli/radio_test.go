@@ -21,3 +21,26 @@ func TestFtoa3(t *testing.T) {
 		}
 	}
 }
+
+func TestAirtimeKeys(t *testing.T) {
+	factor := 1.0
+	af, dc := AirtimeKeys(func() float64 { return factor }, func(f float64) { factor = f })
+	if got := af.Get(); got != "1.0" {
+		t.Errorf("af = %q, want 1.0", got)
+	}
+	if got := dc.Get(); got != "50.0%" {
+		t.Errorf("dutycycle = %q, want 50.0%%", got)
+	}
+	if err := dc.Set("25"); err != nil || factor != 3 {
+		t.Errorf("set dutycycle 25: err %v, af %v, want 3", err, factor)
+	}
+	if err := dc.Set("0.5"); err == nil {
+		t.Error("dutycycle 0.5 accepted")
+	}
+	if err := af.Set("9.5"); err == nil {
+		t.Error("af 9.5 accepted")
+	}
+	if err := af.Set("2"); err != nil || dc.Get() != "33.3%" {
+		t.Errorf("af 2: err %v, dutycycle %q, want 33.3%%", err, dc.Get())
+	}
+}

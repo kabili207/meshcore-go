@@ -203,6 +203,7 @@ func run() error {
 				SpreadingFactor: st.RadioSF,
 				CodingRate:      st.RadioCR,
 			})
+			r.SetAirtimeFactor(float64(st.AirtimeFactor) / 1000)
 			comp.Base().SetExtraAckTransmits(int(st.MultiAcks))
 			policy := node.AutoAddPolicy(st.AutoAddPolicy())
 			comp.SetAutoAddPolicy(&policy)

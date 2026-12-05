@@ -175,8 +175,9 @@ type Config struct {
 
 	// ApplySettings, if set, is called with the current settings once in
 	// NewServer and again whenever the app changes one, so the node can apply
-	// the radio, path hash mode, multi-ACK and auto-add settings. It runs with
-	// the server's lock held and must not call back into the Server.
+	// the radio, airtime factor, path hash mode, multi-ACK and auto-add
+	// settings. It runs with the server's lock held and must not call back into
+	// the Server.
 	ApplySettings func(Settings)
 
 	// SendLogin, if set, sends a login request to a remote repeater or room
@@ -492,6 +493,7 @@ func NewServer(cfg Config) *Server {
 		radioSF:       id.RadioSF,
 		radioCR:       id.RadioCR,
 		txPower:       id.TxPower,
+		airtimeFactor: 1000, // firmware's default af, 1.0
 		advLat:        degToFixed(id.Lat),
 		advLon:        degToFixed(id.Lon),
 		sessions:      make(map[*session]struct{}),
@@ -2182,7 +2184,7 @@ func (s *Server) setTuningParams(ss *session, payload []byte) error {
 	}
 	s.mu.Lock()
 	s.rxDelay, s.airtimeFactor = rx, af
-	s.saveSettingsLocked()
+	s.settingsChangedLocked()
 	s.mu.Unlock()
 	return ss.send(serial.EncodeOK())
 }

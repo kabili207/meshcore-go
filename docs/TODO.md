@@ -18,13 +18,12 @@ unsupported on purpose.
 
 Relay and reply delays match firmware. Still missing:
 
-- **Airtime budget.** Firmware defers transmits to stay near a 50% duty cycle over a
-  1-hour window.
-- **Channel sensing (CAD)** before transmitting.
 - **SNR-weighted receive delay.** Firmware ships it turned off, and our transports
-  carry no SNR, so this is the lowest priority.
-
-These only matter once a Go node fronts real RF, directly or through a bridge.
+  carry no SNR, so this is the lowest priority. It only matters once a Go node
+  fronts real RF, directly or through a bridge.
+- **No bundled transport implements `transport.ChannelSensor`**, so channel
+  sensing never holds a send yet. A serial transport to a radio that reports
+  activity would be the first candidate.
 
 ## Roles not started
 
