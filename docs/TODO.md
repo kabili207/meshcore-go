@@ -44,14 +44,6 @@ Not handled at all (`ERR_CODE_UNSUPPORTED_CMD`), roughly by priority:
 Hardware commands (`CMD_REBOOT`, `CMD_FACTORY_RESET`, `CMD_SET_DEVICE_PIN`) stay
 unsupported on purpose.
 
-## Chat engine
-
-- **When the contact store is full, a known node's learned route is lost.**
-  `ProcessAdvert` (`device/contact/helpers.go`) removes the transient entry
-  before `AddContact`, so if the add fails the transient and its path are both
-  gone. The comment there promises the entry is left untouched. Only companions
-  hit this, since repeaters and room servers don't auto-add.
-
 ## Repeater and room server
 
 - **The room server has no on-demand `advert` CLI command.** The repeater has one,

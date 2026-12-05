@@ -150,6 +150,9 @@ func ProcessAdvert(
 		}
 		stored, err := store.AddContact(newContact)
 		if err != nil {
+			if replaced != nil {
+				_, _ = store.AddContact(replaced) // its anon slot was just freed
+			}
 			return AdvertResult{
 				Contact:      populateContactFromAdvert(advert, nowTimestamp),
 				Rejected:     true,
