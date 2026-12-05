@@ -246,7 +246,7 @@ func TestFloodedAckForOurMessageRetriesReturnPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash := crypto.ComputeAckHash(codec.TrimTxtMsgContent(plain, content), id[:])
+	hash := crypto.ComputeAckHash(codec.TrimTxtMsgContent(plain, content), comp.base.id[:])
 
 	unknown := codec.NewPacket(codec.PayloadTypeAck, codec.RouteTypeFlood, codec.BuildAckPayload(hash+1))
 	comp.base.processPacket(unknown, transport.PacketSourceMQTT)

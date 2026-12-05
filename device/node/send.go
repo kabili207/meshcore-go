@@ -165,7 +165,9 @@ func (n *CompanionNode) sendTextChunk(to core.MeshCoreID, message string, o send
 			TxtType: o.txtType,
 			Message: message,
 		})
-		ackHash := crypto.ComputeAckHash(ackData, to[:])
+		// The recipient keys the ACK by the sender's (our) public key
+		// (firmware BaseChatMesh::onPeerDataRecv).
+		ackHash := crypto.ComputeAckHash(ackData, n.base.id[:])
 		n.ackTracker.Track(ackHash, ack.PendingACK{
 			Peer:      to,
 			OnACK:     o.onACK,
