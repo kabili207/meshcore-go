@@ -344,6 +344,7 @@ func TestSendTextMsgAndConfirm(t *testing.T) {
 
 	var out bytes.Buffer
 	sess := &session{srv: s, w: &out, ctx: context.Background()}
+	s.addSession(sess)
 	if err := s.sendTextMsg(sess, payload); err != nil {
 		t.Fatalf("sendTextMsg: %v", err)
 	}
@@ -445,7 +446,8 @@ func TestSendChannelMsg(t *testing.T) {
 	var gotText string
 	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
 	s := NewServer(Config{
-		Node: node,
+		Node:     node,
+		Identity: Identity{Name: "meshy"},
 		SendChannel: func(_ context.Context, key []byte, text string) error {
 			gotKey, gotText = key, text
 			return nil
@@ -459,7 +461,9 @@ func TestSendChannelMsg(t *testing.T) {
 		t.Fatalf("expected OK, got %x", resp[0])
 	}
 	// Index 0 resolves to the Public channel key.
-	if !bytes.Equal(gotKey, crypto.DefaultChannelKey) || gotText != "hi" {
+	// Through SendChannel the server adds the sender name, as firmware's
+	// sendGroupMessage does.
+	if !bytes.Equal(gotKey, crypto.DefaultChannelKey) || gotText != "meshy: hi" {
 		t.Errorf("SendChannel got key=%x text=%q", gotKey, gotText)
 	}
 }
@@ -969,6 +973,22 @@ func TestTuningParamsRoundtrip(t *testing.T) {
 	}
 }
 
+// Firmware's companion starts at af 1.0, and a new af reaches the node.
+func TestTuningParamsAirtimeFactor(t *testing.T) {
+	var applied uint32
+	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
+	s := NewServer(Config{Node: node, ApplySettings: func(st Settings) { applied = st.AirtimeFactor }})
+	if applied != 1000 {
+		t.Errorf("default af %d, want 1000", applied)
+	}
+	pl := binary.LittleEndian.AppendUint32([]byte{serial.CmdSetTuningParams}, 0)
+	pl = binary.LittleEndian.AppendUint32(pl, 3000)
+	collectResponses(t, s, cmd(pl...))
+	if applied != 3000 {
+		t.Errorf("applied af %d after SET_TUNING_PARAMS, want 3000", applied)
+	}
+}
+
 func TestGetCustomVarsEmpty(t *testing.T) {
 	s, _ := newTestServer()
 	resp := collectResponses(t, s, cmd(serial.CmdGetCustomVars))
@@ -1327,11 +1347,16 @@ func TestSendTelemetrySelf(t *testing.T) {
 	s := NewServer(Config{Node: &fakeNode{pk: pk, clk: clock.New(), contacts: &stubStore{}}})
 	// Self request: [code] + 3 bytes, len 4.
 	resp := collectResponses(t, s, cmd(serial.CmdSendTelemetryReq, 0, 0, 0))
-	if resp[0][0] != serial.PushCodeTelemetryResponse || len(resp[0]) != 8 {
-		t.Fatalf("expected empty self TelemetryResponse (8 bytes), got %v", resp[0])
+	if resp[0][0] != serial.PushCodeTelemetryResponse || len(resp[0]) != 12 {
+		t.Fatalf("expected self TelemetryResponse (12 bytes), got %v", resp[0])
 	}
 	if !bytes.Equal(resp[0][2:8], pk[:6]) {
 		t.Error("self telemetry prefix should be our own pubkey")
+	}
+	// Firmware always adds the battery voltage: channel 1, LPP voltage (116),
+	// 4.20 V in 0.01 V units.
+	if !bytes.Equal(resp[0][8:], []byte{1, 116, 0x01, 0xA4}) {
+		t.Errorf("self telemetry LPP = %x, want 0174 01a4", resp[0][8:])
 	}
 }
 

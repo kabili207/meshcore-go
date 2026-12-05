@@ -25,6 +25,13 @@ type Transport interface {
 	SendPacket(packet *codec.Packet) error
 }
 
+// ChannelSensor is implemented by a transport whose radio can tell when the
+// channel is busy. The router holds queued sends while it is, as firmware does
+// before each transmit (see router.CADMaxBusy).
+type ChannelSensor interface {
+	ChannelBusy() bool
+}
+
 // PacketHandler is called when a MeshCore packet is received.
 type PacketHandler func(packet *codec.Packet, source PacketSource)
 

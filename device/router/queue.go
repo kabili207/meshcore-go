@@ -85,6 +85,19 @@ func (q *SendQueue) Pop() *QueueEntry {
 	return entry
 }
 
+// HasReady reports whether Pop would return an entry now.
+func (q *SendQueue) HasReady() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	now := time.Now()
+	for _, item := range q.items {
+		if !now.Before(item.readyAt) {
+			return true
+		}
+	}
+	return false
+}
+
 // Len returns the total number of items in the queue (ready or not).
 func (q *SendQueue) Len() int {
 	q.mu.Lock()

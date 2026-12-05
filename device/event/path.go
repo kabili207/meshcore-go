@@ -1,5 +1,7 @@
 package event
 
+import "github.com/kabili207/meshcore-go/device/contact"
+
 // PathReceived fires when a PATH packet is decrypted and its routing
 // information has been applied to the contact store.
 //
@@ -24,6 +26,21 @@ type PathReceived struct {
 	InnerData []byte
 }
 
+// PathDiscoveryResponse fires when a contact answers CompanionNode's
+// SendPathDiscoveryReq. OutPath is the route to the contact, and InPath the
+// route the answer took to reach us. Path lengths are wire path_len bytes.
+type PathDiscoveryResponse struct {
+	Event
+
+	// Tag matches the tag SendPathDiscoveryReq returned.
+	Tag uint32
+
+	OutPathLen uint8
+	OutPath    []byte
+	InPathLen  uint8
+	InPath     []byte
+}
+
 // TraceReceived fires when a TRACE packet completes its route and returns to
 // this node (the trace initiator). It carries the per-hop signal quality
 // collected along the traced path.
@@ -45,4 +62,14 @@ type TraceReceived struct {
 
 	// PathHashes are the relay hashes of the traced route.
 	PathHashes []byte
+}
+
+// ContactPathUpdated fires when a PATH packet gives a contact a new direct
+// route, before any ACK or response it carries is handled. Firmware's
+// onContactPathUpdated, which a companion pushes to the app as PATH_UPDATED.
+type ContactPathUpdated struct {
+	Event
+
+	// Contact is the stored contact, with its new OutPath.
+	Contact *contact.ContactInfo
 }

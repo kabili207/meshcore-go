@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
+	"github.com/kabili207/meshcore-go/device/acl"
 	"github.com/kabili207/meshcore-go/device/cli"
 	"github.com/kabili207/meshcore-go/device/router"
 )
@@ -139,8 +141,10 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 		Set: func(v string) error { s.cfg.RadioCR = v; return nil },
 	})
 	d.Key("radio", cli.ConfigKey{
-		Get: func() string { return s.cfg.RadioModel },
-		Set: func(v string) error { s.cfg.RadioModel = v; return nil },
+		Get: func() string {
+			return strings.Join([]string{s.cfg.RadioFreq, s.cfg.RadioBW, s.cfg.RadioSF, s.cfg.RadioCR}, ",")
+		},
+		Set: s.setRadio,
 	})
 	d.Key("guest.password", cli.ConfigKey{
 		Get: func() string { return s.cfg.GuestPassword },
@@ -214,6 +218,9 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 		Get: func() string { return strconv.Itoa(s.cfg.Router.GetMaxUnscopedFloodHops()) },
 		Set: func(v string) error { return setHops(v, s.cfg.Router.SetMaxUnscopedFloodHops) },
 	})
+	af, dutyCycle := cli.AirtimeKeys(s.cfg.Router.GetAirtimeFactor, s.cfg.Router.SetAirtimeFactor)
+	d.Key("af", af)
+	d.Key("dutycycle", dutyCycle)
 	d.Key("owner.info", cli.ConfigKey{
 		Get: func() string { return s.cfg.OwnerInfo },
 		Set: func(v string) error { s.cfg.OwnerInfo = v; return nil },
@@ -246,6 +253,10 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 				return nil
 			},
 		})
+	}
+	if send := s.cfg.SendAdvert; send != nil {
+		d.Command("advert", func([]string) string { send(true); return "OK" })
+		d.Command("advert.zerohop", func([]string) string { send(false); return "OK" })
 	}
 	if s.cfg.GetMultiAcks != nil && s.cfg.SetMultiAcks != nil {
 		d.Key("multi.acks", cli.ConfigKey{
@@ -390,46 +401,56 @@ func (s *Server) cliPassword(args []string) string {
 	return "OK"
 }
 
+// setRadio handles "set radio freq,bw,sf,cr" with firmware's range checks
+// (CommonRadioPrefs::handleCommand).
+func (s *Server) setRadio(v string) error {
+	if _, _, _, _, ok := cli.ParseRadio(v); !ok {
+		return errors.New("invalid radio params")
+	}
+	parts := strings.Split(v, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	s.cfg.RadioFreq, s.cfg.RadioBW, s.cfg.RadioSF, s.cfg.RadioCR = parts[0], parts[1], parts[2], parts[3]
+	return nil
+}
+
 func (s *Server) cliSetPerm(args []string) string {
-	if len(args) < 2 {
-		return "Error: usage: setperm <pubkey-hex> <permissions>"
+	key, perm, errMsg := acl.ParseSetPerm(args)
+	if errMsg != "" {
+		return errMsg
 	}
 
-	pubKeyHex := args[0]
-	permStr := args[1]
-
-	perm, err := strconv.ParseUint(permStr, 10, 8)
-	if err != nil {
-		return "Error: bad permissions value"
-	}
-
-	// Decode hex public key (may be truncated prefix)
-	pubKeyBytes, err := hex.DecodeString(pubKeyHex)
-	if err != nil {
-		return "ERR: bad pubkey"
-	}
-	if len(pubKeyBytes) == 0 {
-		return "ERR: bad pubkey"
-	}
-
-	// Search for matching client by public key prefix
+	// Firmware ClientACL::applyPermissions: the guest role deletes the client
+	// (a key prefix will do), any other role adds or updates it (full key only).
 	var matched *ClientInfo
 	s.cfg.Clients.ForEach(func(c *ClientInfo) bool {
-		if matchesPubKeyPrefix(c.ID[:], pubKeyBytes) {
+		if matchesPubKeyPrefix(c.ID[:], key) {
 			matched = c
 			return false
 		}
 		return true
 	})
-
-	if matched == nil {
-		return "ERR: client not found"
+	if perm&codec.PermACLRoleMask == codec.PermACLGuest {
+		if matched == nil {
+			return "Err - invalid params"
+		}
+		_ = s.cfg.Clients.RemoveClient(matched.ID)
+		s.log.Info("client removed", "peer", matched.ID.String())
+		return "OK"
 	}
-
-	matched.Permissions = uint8(perm)
-	s.log.Info("permissions updated",
-		"peer", matched.ID.String(),
-		"perms", perm)
+	if len(key) < len(core.MeshCoreID{}) {
+		return "Err - invalid params"
+	}
+	if matched != nil {
+		matched.Permissions = perm
+		_ = s.cfg.Clients.UpdateClient(matched)
+	} else if _, err := s.cfg.Clients.AddClient(&ClientInfo{Client: acl.Client{
+		ID: core.MeshCoreID(key), Permissions: perm, OutPathLen: acl.PathUnknown,
+	}}); err != nil {
+		return "Err - invalid params"
+	}
+	s.log.Info("permissions updated", "peer", core.MeshCoreID(key).String(), "perms", perm)
 	return "OK"
 }
 

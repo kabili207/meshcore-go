@@ -88,7 +88,7 @@ type ServerConfig struct {
 	RadioBW    string // bandwidth in kHz (e.g., "250.0")
 	RadioSF    string // spreading factor (e.g., "12")
 	RadioCR    string // coding rate (e.g., "8")
-	RadioModel string // radio identifier (e.g., "MQTT")
+	RadioModel string // Deprecated: no longer reported; "get radio" returns freq,bw,sf,cr as firmware does.
 
 	// AppData is a pointer to the AdvertAppData used by the advert builder.
 	// CLI set commands for name/lat/lon update this directly so subsequent
@@ -117,6 +117,10 @@ type ServerConfig struct {
 	SetLocalAdvertInterval func(uint8)
 	GetFloodAdvertInterval func() uint8
 	SetFloodAdvertInterval func(uint8)
+
+	// SendAdvert, if set, registers the "advert" (flood) and "advert.zerohop"
+	// CLI commands. The RoomNode wires it to its advert scheduler.
+	SendAdvert func(flood bool)
 
 	// Multi-ack hooks. When both are non-nil, the "multi.acks" CLI key is
 	// registered, letting an admin set the number of redundant ACK copies sent
@@ -201,6 +205,7 @@ type NodeHooks struct {
 	SetFloodAdvertInterval func(uint8)
 	GetMultiAcks           func() int
 	SetMultiAcks           func(int)
+	SendAdvert             func(flood bool)
 }
 
 // SetNodeHooks installs node-level CLI hooks (advert intervals, multi-acks) and
@@ -215,6 +220,7 @@ func (s *Server) SetNodeHooks(h NodeHooks) {
 	s.cfg.SetFloodAdvertInterval = h.SetFloodAdvertInterval
 	s.cfg.GetMultiAcks = h.GetMultiAcks
 	s.cfg.SetMultiAcks = h.SetMultiAcks
+	s.cfg.SendAdvert = h.SendAdvert
 	s.cli = s.buildCLI()
 }
 

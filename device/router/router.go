@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kabili207/meshcore-go/core"
@@ -140,6 +141,10 @@ type Config struct {
 	// path are dropped before forwarding.
 	LoopDetect int
 
+	// AirtimeFactor caps this node's transmit duty cycle at 1/(1+AirtimeFactor),
+	// firmware's af. Default: 0, no cap. See SetAirtimeFactor.
+	AirtimeFactor float64
+
 	// DrainInterval is how often the queue drain goroutine checks for ready
 	// packets. Default: 10ms. Only used when Start() is called.
 	DrainInterval time.Duration
@@ -189,9 +194,32 @@ type Config struct {
 	Logger *slog.Logger
 }
 
+// settings are the Config fields a setter can change while the router runs
+// (the repeater CLI edits them live). Each value is immutable once stored.
+// Read them through r.settings(), never r.cfg, and take one snapshot per
+// decision so a packet never mixes old and new values.
+type settings struct {
+	PathHashMode         uint8
+	LoopDetect           int
+	TxDelayFactor        float64
+	DirectTxDelayFactor  float64
+	Radio                RadioParams
+	ExtraAckTransmits    int
+	MaxFloodHops         int
+	MaxUnscopedFloodHops int
+	MaxAdvertFloodHops   int
+	ForwardPackets       bool
+	RegionMap            *RegionMap
+	AirtimeFactor        float64
+}
+
 // Router handles packet routing and forwarding for a MeshCore node.
 type Router struct {
-	cfg      Config
+	cfg Config // the settings fields are stale after New; see settings
+
+	set   atomic.Pointer[settings]
+	setMu sync.Mutex // serializes setters' copy-modify-store
+
 	log      *slog.Logger
 	dedup    *dedupe.PacketDeduplicator
 	queue    *SendQueue
@@ -246,13 +274,43 @@ func New(cfg Config) *Router {
 		cfg.Radio = DefaultRadioParams
 	}
 
-	return &Router{
+	r := &Router{
 		cfg:      cfg,
 		log:      logger.WithGroup("router"),
 		dedup:    dedupe.New(),
 		queue:    NewSendQueue(),
 		randIntN: rand.IntN,
 	}
+	r.set.Store(&settings{
+		PathHashMode:         cfg.PathHashMode,
+		LoopDetect:           cfg.LoopDetect,
+		TxDelayFactor:        cfg.TxDelayFactor,
+		DirectTxDelayFactor:  cfg.DirectTxDelayFactor,
+		Radio:                cfg.Radio,
+		ExtraAckTransmits:    cfg.ExtraAckTransmits,
+		MaxFloodHops:         cfg.MaxFloodHops,
+		MaxUnscopedFloodHops: cfg.MaxUnscopedFloodHops,
+		MaxAdvertFloodHops:   cfg.MaxAdvertFloodHops,
+		ForwardPackets:       cfg.ForwardPackets,
+		RegionMap:            cfg.RegionMap,
+		AirtimeFactor:        max(cfg.AirtimeFactor, 0),
+	})
+	return r
+}
+
+// settings returns the current runtime settings. The result must not be
+// modified.
+func (r *Router) settings() *settings {
+	return r.set.Load()
+}
+
+// updateSettings applies fn to a copy of the settings and publishes it.
+func (r *Router) updateSettings(fn func(*settings)) {
+	r.setMu.Lock()
+	defer r.setMu.Unlock()
+	s := *r.set.Load()
+	fn(&s)
+	r.set.Store(&s)
 }
 
 // Start begins the queue drain goroutine. Packets pushed to the queue will
@@ -284,24 +342,40 @@ func (r *Router) drainLoop(ctx context.Context, interval time.Duration) {
 	defer close(r.drainDone)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var gate txGate
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			for {
-				entry := r.queue.Pop()
-				if entry == nil {
-					break
-				}
-				if entry.SendToAll {
-					r.broadcastToAllTransports(entry.Packet)
-				} else {
-					r.broadcastToTransports(entry.Packet, entry.ExcludeSource)
-				}
-				r.notifyMonitor(entry.Packet, transport.PacketSourceLocal)
-			}
+			r.drainReady(&gate)
 		}
+	}
+}
+
+// drainReady sends every packet that is ready and that the transmit gate lets
+// through.
+func (r *Router) drainReady(gate *txGate) {
+	for r.queue.HasReady() {
+		set := r.settings()
+		ok, cadTimeout := gate.ready(time.Now(), set.AirtimeFactor, set.Radio.Airtime(maxTransUnit), r.channelBusy)
+		if !ok {
+			return
+		}
+		if cadTimeout {
+			r.log.Warn("channel busy too long, sending anyway", "busy_for", CADMaxBusy)
+		}
+		entry := r.queue.Pop()
+		if entry == nil {
+			return
+		}
+		if entry.SendToAll {
+			r.broadcastToAllTransports(entry.Packet)
+		} else {
+			r.broadcastToTransports(entry.Packet, entry.ExcludeSource)
+		}
+		r.notifyMonitor(entry.Packet, transport.PacketSourceLocal)
+		gate.charge(time.Now(), set.AirtimeFactor, packetAirtime(set.Radio, entry.Packet))
 	}
 }
 
@@ -343,37 +417,41 @@ func (r *Router) SetPacketMonitor(fn PacketMonitor) {
 
 // GetPathHashMode returns the current path hash mode (0, 1, or 2).
 func (r *Router) GetPathHashMode() uint8 {
-	return r.cfg.PathHashMode
+	return r.settings().PathHashMode
 }
 
 // SetPathHashMode updates the path hash mode used when originating floods.
 func (r *Router) SetPathHashMode(mode uint8) {
-	r.cfg.PathHashMode = mode
+	r.updateSettings(func(s *settings) { s.PathHashMode = mode })
 }
 
 // GetLoopDetect returns the current loop detection level.
 func (r *Router) GetLoopDetect() int {
-	return r.cfg.LoopDetect
+	return r.settings().LoopDetect
 }
 
 // SetLoopDetect updates the loop detection level.
 func (r *Router) SetLoopDetect(level int) {
-	r.cfg.LoopDetect = level
+	r.updateSettings(func(s *settings) { s.LoopDetect = level })
 }
 
 // GetTxDelayFactor returns the flood relay delay factor (firmware txdelay).
-func (r *Router) GetTxDelayFactor() float64 { return r.cfg.TxDelayFactor }
+func (r *Router) GetTxDelayFactor() float64 { return r.settings().TxDelayFactor }
 
 // SetTxDelayFactor sets the flood relay delay factor (firmware txdelay).
-func (r *Router) SetTxDelayFactor(f float64) { r.cfg.TxDelayFactor = f }
+func (r *Router) SetTxDelayFactor(f float64) {
+	r.updateSettings(func(s *settings) { s.TxDelayFactor = f })
+}
 
 // GetDirectTxDelayFactor returns the direct relay delay factor (firmware
 // direct.txdelay).
-func (r *Router) GetDirectTxDelayFactor() float64 { return r.cfg.DirectTxDelayFactor }
+func (r *Router) GetDirectTxDelayFactor() float64 { return r.settings().DirectTxDelayFactor }
 
 // SetDirectTxDelayFactor sets the direct relay delay factor (firmware
 // direct.txdelay).
-func (r *Router) SetDirectTxDelayFactor(f float64) { r.cfg.DirectTxDelayFactor = f }
+func (r *Router) SetDirectTxDelayFactor(f float64) {
+	r.updateSettings(func(s *settings) { s.DirectTxDelayFactor = f })
+}
 
 // SetRadio sets the radio setup used to estimate airtime for relay delays. A
 // zero value restores DefaultRadioParams.
@@ -381,16 +459,21 @@ func (r *Router) SetRadio(p RadioParams) {
 	if p == (RadioParams{}) {
 		p = DefaultRadioParams
 	}
-	r.cfg.Radio = p
+	r.updateSettings(func(s *settings) { s.Radio = p })
 }
+
+// Radio returns the radio setup used to estimate airtime.
+func (r *Router) Radio() RadioParams { return r.settings().Radio }
 
 // SetExtraAckTransmits sets how many multipart copies go ahead of a forwarded
 // direct ACK (firmware multi.acks).
-func (r *Router) SetExtraAckTransmits(n int) { r.cfg.ExtraAckTransmits = max(n, 0) }
+func (r *Router) SetExtraAckTransmits(n int) {
+	r.updateSettings(func(s *settings) { s.ExtraAckTransmits = max(n, 0) })
+}
 
 // GetMaxFloodHops returns the maximum flood hop count before packets are dropped.
 func (r *Router) GetMaxFloodHops() int {
-	return r.cfg.MaxFloodHops
+	return r.settings().MaxFloodHops
 }
 
 // SetMaxFloodHops updates the maximum flood hop count. A value <= 0 restores the
@@ -399,12 +482,12 @@ func (r *Router) SetMaxFloodHops(n int) {
 	if n <= 0 {
 		n = DefaultMaxFloodHops
 	}
-	r.cfg.MaxFloodHops = n
+	r.updateSettings(func(s *settings) { s.MaxFloodHops = n })
 }
 
 // GetMaxUnscopedFloodHops returns the hop limit for unscoped flood packets.
 func (r *Router) GetMaxUnscopedFloodHops() int {
-	return r.cfg.MaxUnscopedFloodHops
+	return r.settings().MaxUnscopedFloodHops
 }
 
 // SetMaxUnscopedFloodHops updates the unscoped flood hop limit. A value <= 0
@@ -413,12 +496,12 @@ func (r *Router) SetMaxUnscopedFloodHops(n int) {
 	if n <= 0 {
 		n = DefaultMaxUnscopedFloodHops
 	}
-	r.cfg.MaxUnscopedFloodHops = n
+	r.updateSettings(func(s *settings) { s.MaxUnscopedFloodHops = n })
 }
 
 // GetMaxAdvertFloodHops returns the hop limit for flooded ADVERT packets.
 func (r *Router) GetMaxAdvertFloodHops() int {
-	return r.cfg.MaxAdvertFloodHops
+	return r.settings().MaxAdvertFloodHops
 }
 
 // SetMaxAdvertFloodHops updates the flooded ADVERT hop limit. A value <= 0
@@ -427,28 +510,28 @@ func (r *Router) SetMaxAdvertFloodHops(n int) {
 	if n <= 0 {
 		n = DefaultMaxAdvertFloodHops
 	}
-	r.cfg.MaxAdvertFloodHops = n
+	r.updateSettings(func(s *settings) { s.MaxAdvertFloodHops = n })
 }
 
 // GetForwardPackets reports whether packet forwarding is enabled.
 func (r *Router) GetForwardPackets() bool {
-	return r.cfg.ForwardPackets
+	return r.settings().ForwardPackets
 }
 
 // SetForwardPackets enables or disables packet forwarding.
 func (r *Router) SetForwardPackets(enabled bool) {
-	r.cfg.ForwardPackets = enabled
+	r.updateSettings(func(s *settings) { s.ForwardPackets = enabled })
 }
 
 // SetRegionMap sets (or clears, with nil) the region policy used for flood
 // forwarding. See Config.RegionMap for the concurrency contract.
 func (r *Router) SetRegionMap(rm *RegionMap) {
-	r.cfg.RegionMap = rm
+	r.updateSettings(func(s *settings) { s.RegionMap = rm })
 }
 
 // RegionMap returns the configured region policy, or nil.
 func (r *Router) RegionMap() *RegionMap {
-	return r.cfg.RegionMap
+	return r.settings().RegionMap
 }
 
 // notifyMonitor calls the packet monitor callback if one is set.
@@ -488,12 +571,13 @@ func (r *Router) Counters() *RouterCounters { return &r.counters }
 //
 // This corresponds to the firmware's Mesh::onRecvPacket() + routeRecvPacket().
 func (r *Router) HandlePacket(pkt *codec.Packet, src transport.PacketSource) {
-	r.handlePacket(pkt, src, 0)
+	r.handlePacket(pkt, src, 0, false)
 }
 
 // handlePacket is HandlePacket with an extra wait for a forwarded ACK, used
-// when handleMultipart feeds a multipart ACK's inner ACK back in.
-func (r *Router) handlePacket(pkt *codec.Packet, src transport.PacketSource, ackDelay time.Duration) {
+// when handleMultipart feeds a multipart ACK's inner ACK back in. inner marks
+// that ACK, which the monitor already saw as the MULTIPART it arrived in.
+func (r *Router) handlePacket(pkt *codec.Packet, src transport.PacketSource, ackDelay time.Duration, inner bool) {
 	// Gate 1: version check
 	if pkt.PayloadVersion() > codec.PayloadVer1 {
 		r.log.Debug("dropping packet with unsupported version",
@@ -514,12 +598,6 @@ func (r *Router) handlePacket(pkt *codec.Packet, src transport.PacketSource, ack
 
 	r.counters.PacketsRecv.Add(1)
 
-	// Gate 2: multipart reassembly
-	if pkt.PayloadType() == codec.PayloadTypeMultipart {
-		r.handleMultipart(pkt, src)
-		return
-	}
-
 	// Monitor hook: fires for every valid reception BEFORE dedup, regardless of
 	// routing decisions. Observers must see every physical reception, including
 	// duplicate copies of a flood that arrived via different paths (the dedup
@@ -527,7 +605,15 @@ func (r *Router) handlePacket(pkt *codec.Packet, src transport.PacketSource, ack
 	// matches the firmware, which captures at logRx/logRxRaw before hasSeen().
 	// Only the version and transport-code gates run ahead of this, since those
 	// reject malformed or foreign-scoped packets that never should be reported.
-	r.notifyMonitor(pkt, src)
+	if !inner {
+		r.notifyMonitor(pkt, src)
+	}
+
+	// Gate 2: multipart reassembly
+	if pkt.PayloadType() == codec.PayloadTypeMultipart {
+		r.handleMultipart(pkt, src)
+		return
+	}
 
 	// Gate 3: deduplication. HasSeen checks and records in one step; firmware
 	// splits this into wasSeen/markSeen, but the whole receive path here runs
@@ -608,7 +694,7 @@ func (r *Router) handleMultipart(pkt *codec.Packet, src transport.PacketSource) 
 	}
 	// Relaying waits for the copies still on their way, 300ms apart
 	// (firmware forwardMultipartDirect).
-	r.handlePacket(inner, src, time.Duration(frag.Remaining+1)*MultiAckSpacing)
+	r.handlePacket(inner, src, time.Duration(frag.Remaining+1)*MultiAckSpacing, true)
 }
 
 // handleDirectForward processes a direct-routed packet with hop count >= 1.
@@ -635,13 +721,14 @@ func (r *Router) handleDirectForward(pkt *codec.Packet, src transport.PacketSour
 		return
 	}
 
-	if !r.cfg.ForwardPackets {
+	set := r.settings()
+	if !set.ForwardPackets {
 		// We match, but forwarding is disabled — drop
 		return
 	}
 
 	// Firmware computes the delay before removing itself from the path.
-	delay := r.retransmitDelay(pkt, r.cfg.DirectTxDelayFactor)
+	delay := r.retransmitDelay(pkt, set.Radio, set.DirectTxDelayFactor)
 
 	// ACK special case: already resolved above; forward a fresh copy at highest
 	// priority.
@@ -693,7 +780,7 @@ func (r *Router) forwardAck(pkt *codec.Packet, delay time.Duration) {
 	copy(ackPkt.Path, pkt.Path)
 	copy(ackPkt.Payload, pkt.Payload)
 
-	for extra := r.cfg.ExtraAckTransmits; extra > 0; extra-- {
+	for extra := r.settings().ExtraAckTransmits; extra > 0; extra-- {
 		mp := &codec.Packet{
 			Header:         (pkt.PayloadVersion() << codec.PHVerShift) | (codec.PayloadTypeMultipart << codec.PHTypeShift) | pkt.RouteType(),
 			TransportCodes: ackPkt.TransportCodes,
@@ -712,11 +799,11 @@ func (r *Router) forwardAck(pkt *codec.Packet, delay time.Duration) {
 // is the packet's airtime scaled by factor (firmware getRetransmitDelay and
 // getDirectRetransmitDelay). Call it with our hash already in a flood's path,
 // or still in a direct packet's path, as firmware does.
-func (r *Router) retransmitDelay(pkt *codec.Packet, factor float64) time.Duration {
+func (r *Router) retransmitDelay(pkt *codec.Packet, radio RadioParams, factor float64) time.Duration {
 	if factor <= 0 {
 		return 0
 	}
-	airtime := r.cfg.Radio.Airtime(len(pkt.Path) + len(pkt.Payload) + 2)
+	airtime := radio.Airtime(len(pkt.Path) + len(pkt.Payload) + 2)
 	t := int(float64(airtime.Milliseconds()) * factor)
 	return time.Duration(r.randIntN(5*t+1)) * time.Millisecond
 }
@@ -725,7 +812,8 @@ func (r *Router) retransmitDelay(pkt *codec.Packet, factor float64) time.Duratio
 // Firmware also uses it, widened, for replies that several nodes send at once,
 // such as discovery responses.
 func (r *Router) RetransmitDelay(pkt *codec.Packet) time.Duration {
-	return r.retransmitDelay(pkt, r.cfg.TxDelayFactor)
+	set := r.settings()
+	return r.retransmitDelay(pkt, set.Radio, set.TxDelayFactor)
 }
 
 // handleFlood processes a flood-routed packet.
@@ -741,7 +829,8 @@ func (r *Router) handleFlood(pkt *codec.Packet, src transport.PacketSource) {
 // routeFloodForward decides whether to re-broadcast a flood packet.
 // This corresponds to the firmware's Mesh::routeRecvPacket().
 func (r *Router) routeFloodForward(pkt *codec.Packet, src transport.PacketSource) {
-	if !r.cfg.ForwardPackets {
+	set := r.settings()
+	if !set.ForwardPackets {
 		return
 	}
 	if pkt.IsMarkedDoNotRetransmit() {
@@ -749,26 +838,26 @@ func (r *Router) routeFloodForward(pkt *codec.Packet, src transport.PacketSource
 	}
 
 	info := pkt.PathInfo()
-	if int(info.HopCount)+1 > r.cfg.MaxFloodHops {
+	if int(info.HopCount)+1 > set.MaxFloodHops {
 		return
 	}
 	// Tiered flood caps (firmware flood.max.unscoped / flood.max.advert).
 	// These mirror the >= semantics of the MaxFloodHops check above.
-	if isUnscoped(pkt) && int(info.HopCount)+1 > r.cfg.MaxUnscopedFloodHops {
+	if isUnscoped(pkt) && int(info.HopCount)+1 > set.MaxUnscopedFloodHops {
 		return
 	}
-	if pkt.PayloadType() == codec.PayloadTypeAdvert && int(info.HopCount)+1 > r.cfg.MaxAdvertFloodHops {
+	if pkt.PayloadType() == codec.PayloadTypeAdvert && int(info.HopCount)+1 > set.MaxAdvertFloodHops {
 		return
 	}
 
 	// Region policy: drop floods the RegionMap does not permit forwarding.
-	if !r.regionAllowsFlood(pkt) {
+	if !regionAllowsFlood(set.RegionMap, pkt) {
 		return
 	}
 
-	if r.cfg.LoopDetect > LoopDetectOff {
+	if set.LoopDetect > LoopDetectOff {
 		selfHash := r.cfg.SelfID.HashN(int(info.HashSize))
-		if detectLoop(pkt.Path, selfHash, int(info.HashSize), r.cfg.LoopDetect) {
+		if detectLoop(pkt.Path, selfHash, int(info.HashSize), set.LoopDetect) {
 			return
 		}
 	}
@@ -787,7 +876,7 @@ func (r *Router) routeFloodForward(pkt *codec.Packet, src transport.PacketSource
 
 	// Firmware uses hop count as priority for flood forwarding:
 	// closer sources get lower (better) priority.
-	r.enqueue(fwd, uint8(newInfo.HopCount), r.retransmitDelay(fwd, r.cfg.TxDelayFactor), src, false)
+	r.enqueue(fwd, uint8(newInfo.HopCount), r.retransmitDelay(fwd, set.Radio, set.TxDelayFactor), src, false)
 }
 
 // regionAllowsFlood applies the RegionMap policy to a flood packet's forwarding
@@ -795,8 +884,7 @@ func (r *Router) routeFloodForward(pkt *codec.Packet, src transport.PacketSource
 // a scoped TRANSPORT_FLOOD is forwarded only if it matches a flood-permitting
 // region, and an unscoped FLOOD is forwarded only if the wildcard permits flood.
 // With no RegionMap configured, all floods are allowed.
-func (r *Router) regionAllowsFlood(pkt *codec.Packet) bool {
-	rm := r.cfg.RegionMap
+func regionAllowsFlood(rm *RegionMap, pkt *codec.Packet) bool {
 	if rm == nil {
 		return true
 	}
@@ -851,7 +939,7 @@ func (r *Router) SendFlood(pkt *codec.Packet) {
 	// Set flood route type, preserving payload type and version bits
 	pkt.Header = (pkt.Header &^ codec.PHRouteMask) | codec.RouteTypeFlood
 
-	hashSize := r.cfg.PathHashMode + 1
+	hashSize := r.settings().PathHashMode + 1
 	pkt.PathLen = codec.PathInfo{HashSize: hashSize, HopCount: 0}.ToWireByte()
 	pkt.PathHashSize = hashSize
 	pkt.Path = nil
@@ -863,6 +951,12 @@ func (r *Router) SendFlood(pkt *codec.Packet) {
 	r.enqueue(pkt, PriorityFloodData, 0, 0, true)
 }
 
+// SendRaw queues a packet exactly as given, with no route, path or dedup
+// handling, as firmware's Dispatcher::sendPacket does. Priority 0 is highest.
+func (r *Router) SendRaw(pkt *codec.Packet, priority uint8) {
+	r.enqueue(pkt, priority, 0, 0, true)
+}
+
 // SendTrace broadcasts a TRACE packet. TRACE routing is driven by the relay
 // hashes embedded in the payload, and PathLen is a raw hop counter (0 at the
 // origin) rather than a wire path byte — so unlike other sends the wire path is
@@ -870,7 +964,7 @@ func (r *Router) SendFlood(pkt *codec.Packet) {
 func (r *Router) SendTrace(pkt *codec.Packet) {
 	pkt.Header = (pkt.Header &^ codec.PHRouteMask) | codec.RouteTypeDirect
 	pkt.PathLen = 0
-	pkt.PathHashSize = r.cfg.PathHashMode + 1
+	pkt.PathHashSize = r.settings().PathHashMode + 1
 	pkt.Path = nil
 
 	r.dedup.MarkSeen(pkt)
@@ -968,7 +1062,7 @@ func (r *Router) sendFloodWithScope(pkt *codec.Packet, scope TransportKey, prior
 	}
 	pkt.Header = (pkt.Header &^ codec.PHRouteMask) | routeType
 
-	hashSize := r.cfg.PathHashMode + 1
+	hashSize := r.settings().PathHashMode + 1
 	pkt.PathLen = codec.PathInfo{HashSize: hashSize, HopCount: 0}.ToWireByte()
 	pkt.PathHashSize = hashSize
 	pkt.Path = nil
@@ -1002,7 +1096,18 @@ func (r *Router) sendFloodWithScope(pkt *codec.Packet, scope TransportKey, prior
 // pass through this node, so presenting it as a one-hop relay reflects reality
 // better than a zero-hop origin (which implies an endpoint device authored it).
 func (r *Router) SendFloodAsRelay(pkt *codec.Packet) {
-	scope := r.SendScope()
+	r.sendFloodAsRelay(pkt, r.SendScope())
+}
+
+// SendFloodAsRelayWithKey is SendFloodAsRelay scoped to key instead of the
+// router's send scope. A zero key sends un-scoped. Callers that scope each
+// packet differently (a bridge with per-channel regions) use it rather than
+// changing the router-wide scope around every send.
+func (r *Router) SendFloodAsRelayWithKey(pkt *codec.Packet, key [16]byte) {
+	r.sendFloodAsRelay(pkt, TransportKey(key))
+}
+
+func (r *Router) sendFloodAsRelay(pkt *codec.Packet, scope TransportKey) {
 	scoped := !scope.IsNull()
 
 	routeType := uint8(codec.RouteTypeFlood)
@@ -1011,7 +1116,7 @@ func (r *Router) SendFloodAsRelay(pkt *codec.Packet) {
 	}
 	pkt.Header = (pkt.Header &^ codec.PHRouteMask) | routeType
 
-	hashSize := r.cfg.PathHashMode + 1
+	hashSize := r.settings().PathHashMode + 1
 	pkt.PathHashSize = hashSize
 	pkt.Path = r.cfg.SelfID.HashN(int(hashSize))
 	pkt.PathLen = codec.PathInfo{HashSize: hashSize, HopCount: 1}.ToWireByte()
@@ -1042,7 +1147,7 @@ func (r *Router) SendDirect(pkt *codec.Packet, path []byte) {
 func (r *Router) SendDirectDelayed(pkt *codec.Packet, path []byte, delay time.Duration) {
 	pkt.Header = (pkt.Header &^ codec.PHRouteMask) | codec.RouteTypeDirect
 
-	hashSize := r.cfg.PathHashMode + 1
+	hashSize := r.settings().PathHashMode + 1
 	hopCount := uint8(0)
 	if hashSize > 0 && len(path) > 0 {
 		hopCount = uint8(len(path) / int(hashSize))
@@ -1093,7 +1198,7 @@ func (r *Router) SendDirectPath(pkt *codec.Packet, pathLen uint8, path []byte, d
 func (r *Router) SendFloodPath(pkt *codec.Packet) {
 	pkt.Header = (pkt.Header &^ codec.PHRouteMask) | codec.RouteTypeFlood
 
-	hashSize := r.cfg.PathHashMode + 1
+	hashSize := r.settings().PathHashMode + 1
 	pkt.PathLen = codec.PathInfo{HashSize: hashSize, HopCount: 0}.ToWireByte()
 	pkt.PathHashSize = hashSize
 	pkt.Path = nil
@@ -1115,7 +1220,7 @@ func (r *Router) SendZeroHop(pkt *codec.Packet) {
 func (r *Router) SendZeroHopDelayed(pkt *codec.Packet, delay time.Duration) {
 	pkt.Header = (pkt.Header &^ codec.PHRouteMask) | codec.RouteTypeDirect
 
-	hashSize := r.cfg.PathHashMode + 1
+	hashSize := r.settings().PathHashMode + 1
 	pkt.PathLen = codec.PathInfo{HashSize: hashSize, HopCount: 0}.ToWireByte()
 	pkt.PathHashSize = hashSize
 	pkt.Path = nil

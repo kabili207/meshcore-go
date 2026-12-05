@@ -143,6 +143,13 @@ func (m *ContactManager) SetOnContactOverwrite(fn func(id core.MeshCoreID)) {
 	m.onContactOverwrite = fn
 }
 
+// SetOverwriteWhenFull changes ManagerConfig.OverwriteWhenFull at runtime.
+func (m *ContactManager) SetOverwriteWhenFull(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cfg.OverwriteWhenFull = enabled
+}
+
 // AddContact adds a contact to the manager. If the list is full and
 // OverwriteWhenFull is true, the oldest non-favorite contact is evicted.
 //

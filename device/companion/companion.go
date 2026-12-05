@@ -27,9 +27,11 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/clock"
@@ -40,6 +42,7 @@ import (
 	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/device/event"
 	"github.com/kabili207/meshcore-go/device/router"
+	"github.com/kabili207/meshcore-go/device/telemetry"
 	"github.com/kabili207/meshcore-go/transport"
 )
 
@@ -113,6 +116,69 @@ type Config struct {
 	// resolved 16-byte key (the server maps the channel index to the key).
 	// Without it, CMD_SEND_CHANNEL_TXT_MSG returns an error.
 	SendChannel func(ctx context.Context, channelKey []byte, text string) error
+
+	// SendMessage, if set, sends CMD_SEND_TXT_MSG the way firmware's
+	// sendMessage does, and takes precedence over SendDM. The app's SENT reply
+	// then carries the real ACK hash and timeout. CompanionNode.SendMessage
+	// fits with a small adapter.
+	SendMessage func(ctx context.Context, to core.MeshCoreID, req MessageRequest) (MessageResult, error)
+
+	// SendChannelMessage, if set, sends CMD_SEND_CHANNEL_TXT_MSG as
+	// "<senderName>: <text>" with the app's timestamp, and takes precedence
+	// over SendChannel. CompanionNode.SendChannelMessage fits with a small
+	// adapter. Through SendChannel, the server adds the name itself.
+	SendChannelMessage func(ctx context.Context, channelKey []byte, senderName, text string, timestamp uint32) error
+
+	// SendChannelData, if set, floods a binary datagram on a group channel for
+	// CMD_SEND_CHANNEL_DATA. BaseNode.SendGroupData fits with a small adapter.
+	// Without it, the command is unsupported.
+	SendChannelData func(ctx context.Context, channelKey []byte, dataType uint16, data []byte) error
+
+	// SendChannelDataPath, if set, sends CMD_SEND_CHANNEL_DATA along the app's
+	// direct path instead (pathLen is the wire path_len byte). BaseNode.SendGroupData
+	// with GroupSendOptions.Direct fits. Without it, a send with a path is
+	// unsupported.
+	SendChannelDataPath func(ctx context.Context, channelKey []byte, pathLen uint8, path []byte, dataType uint16, data []byte) error
+
+	// SendControlData, if set, sends CMD_SEND_CONTROL_DATA's payload zero-hop.
+	// BaseNode.SendControlData fits with a small adapter.
+	SendControlData func(ctx context.Context, data []byte) error
+
+	// SendPathDiscovery, if set, floods a path discovery request to a contact
+	// for CMD_SEND_PATH_DISCOVERY_REQ, returning its tag and how long to wait.
+	// The answer arrives as event.PathDiscoveryResponse, pushed as
+	// PATH_DISCOVERY_RESPONSE. CompanionNode.SendPathDiscoveryReq fits with a
+	// small adapter.
+	SendPathDiscovery func(ctx context.Context, to core.MeshCoreID) (tag uint32, estTimeout time.Duration, err error)
+
+	// SendRawData, if set, sends CMD_SEND_RAW_DATA's payload as RAW_CUSTOM
+	// along the app's direct path (pathLen is the wire path_len byte).
+	// BaseNode.SendRawData fits.
+	SendRawData func(ctx context.Context, pathLen uint8, path, data []byte) error
+
+	// SendRawPacket, if set, queues a packet the app built itself, for
+	// CMD_SEND_RAW_PACKET. The server parses and validates it first.
+	// Router.SendRaw fits with a small adapter.
+	SendRawPacket func(ctx context.Context, pkt *codec.Packet, priority uint8) error
+
+	// Sign, if set, signs data with the node's identity key for the
+	// CMD_SIGN_START, CMD_SIGN_DATA and CMD_SIGN_FINISH sequence.
+	// BaseNode.Sign fits.
+	Sign func(data []byte) []byte
+
+	// HasConnection and Logout, if set, answer CMD_HAS_CONNECTION and
+	// CMD_LOGOUT from the node's keep-alive connections to servers it logged
+	// into. CompanionNode.IsConnected and CompanionNode.Logout fit. Without
+	// them, HAS_CONNECTION answers NOT_FOUND and LOGOUT does nothing.
+	HasConnection func(id core.MeshCoreID) bool
+	Logout        func(id core.MeshCoreID)
+
+	// ApplySettings, if set, is called with the current settings once in
+	// NewServer and again whenever the app changes one, so the node can apply
+	// the radio, airtime factor, path hash mode, multi-ACK and auto-add
+	// settings. It runs with the server's lock held and must not call back into
+	// the Server.
+	ApplySettings func(Settings)
 
 	// SendLogin, if set, sends a login request to a remote repeater or room
 	// server (for remote admin). The login result arrives asynchronously as an
@@ -190,6 +256,28 @@ type Config struct {
 	Logger *slog.Logger
 }
 
+// MessageRequest is a direct message the app asked to send.
+type MessageRequest struct {
+	Text    string
+	TxtType uint8
+	Attempt uint8
+
+	// Timestamp is the app's timestamp, the same on every retry of a message.
+	Timestamp uint32
+
+	// OnACK is called when the recipient acknowledges a plain message.
+	OnACK func()
+}
+
+// MessageResult describes a sent direct message, as returned in SENT.
+type MessageResult struct {
+	// ExpectedACK is the ACK hash the recipient will reply with, or zero when
+	// no ACK is expected (CLI messages).
+	ExpectedACK uint32
+	Flood       bool
+	EstTimeout  time.Duration
+}
+
 // Stats provides device statistics for GET_STATS. Any field the node does not
 // track may be left zero; the server fills in battery and uptime itself.
 type Stats struct {
@@ -214,6 +302,18 @@ type Server struct {
 	id            Identity
 	sendDM        func(ctx context.Context, to core.MeshCoreID, text string, txtType, attempt uint8, onAck func()) (bool, error)
 	sendChannel   func(ctx context.Context, channelKey []byte, text string) error
+	sendMessage   func(ctx context.Context, to core.MeshCoreID, req MessageRequest) (MessageResult, error)
+	sendChanMsg   func(ctx context.Context, channelKey []byte, senderName, text string, timestamp uint32) error
+	applySettings func(Settings)
+	sendChanData  func(ctx context.Context, channelKey []byte, dataType uint16, data []byte) error
+	sendChanPath  func(ctx context.Context, channelKey []byte, pathLen uint8, path []byte, dataType uint16, data []byte) error
+	hasConnection func(id core.MeshCoreID) bool
+	sendControl   func(ctx context.Context, data []byte) error
+	sendDiscovery func(ctx context.Context, to core.MeshCoreID) (uint32, time.Duration, error)
+	sign          func(data []byte) []byte
+	sendRawData   func(ctx context.Context, pathLen uint8, path, data []byte) error
+	sendRawPacket func(ctx context.Context, pkt *codec.Packet, priority uint8) error
+	logout        func(id core.MeshCoreID)
 	sendLogin     func(ctx context.Context, to core.MeshCoreID, password string) error
 	sendStatus    func(ctx context.Context, to core.MeshCoreID) error
 	sendTelemetry func(ctx context.Context, to core.MeshCoreID) (uint32, error)
@@ -253,6 +353,11 @@ type Server struct {
 	autoaddConfig  uint8 // CMD_SET/GET_AUTOADD_CONFIG
 	autoaddMaxHops uint8
 
+	pathHashMode   uint8 // CMD_SET_PATH_HASH_MODE
+	multiAcks      uint8 // CMD_SET_OTHER_PARAMS
+	manualAdd      uint8
+	telemetryModes uint8
+
 	// Flood scope state, as firmware's send_scope, send_unscoped and
 	// default_scope. See floodScopeLocked.
 	scopeOverride    router.TransportKey
@@ -261,6 +366,8 @@ type Server struct {
 	defaultScopeKey  router.TransportKey
 
 	ackCounter atomic.Uint32 // per-send correlation token for SENT/SEND_CONFIRMED
+
+	advertPaths []advertPath // recently heard adverts, for GET_ADVERT_PATH
 
 	msgMu    sync.Mutex            // guards queue and sessions
 	queue    []queuedMessage       // offline incoming-message queue
@@ -289,7 +396,10 @@ func (c channelEntry) active() bool {
 // is either a direct message (senderPrefix set) or a channel message (isChannel
 // with channelIdx set).
 type queuedMessage struct {
-	isChannel    bool
+	isChannel    bool // channel text, which firmware drops first when full
+	isData       bool // channel datagram, with channelIdx, dataType and data
+	dataType     uint16
+	data         []byte
 	senderPrefix [6]byte
 	channelIdx   uint8
 	pathLen      uint8
@@ -350,6 +460,18 @@ func NewServer(cfg Config) *Server {
 		id:            id,
 		sendDM:        cfg.SendDM,
 		sendChannel:   cfg.SendChannel,
+		sendMessage:   cfg.SendMessage,
+		sendChanMsg:   cfg.SendChannelMessage,
+		applySettings: cfg.ApplySettings,
+		sendChanData:  cfg.SendChannelData,
+		sendChanPath:  cfg.SendChannelDataPath,
+		hasConnection: cfg.HasConnection,
+		sendControl:   cfg.SendControlData,
+		sendDiscovery: cfg.SendPathDiscovery,
+		sign:          cfg.Sign,
+		sendRawData:   cfg.SendRawData,
+		sendRawPacket: cfg.SendRawPacket,
+		logout:        cfg.Logout,
 		sendLogin:     cfg.SendLogin,
 		sendStatus:    cfg.SendStatus,
 		sendTelemetry: cfg.SendTelemetry,
@@ -371,12 +493,16 @@ func NewServer(cfg Config) *Server {
 		radioSF:       id.RadioSF,
 		radioCR:       id.RadioCR,
 		txPower:       id.TxPower,
+		airtimeFactor: 1000, // firmware's default af, 1.0
 		advLat:        degToFixed(id.Lat),
 		advLon:        degToFixed(id.Lon),
 		sessions:      make(map[*session]struct{}),
 		cliReplyDelay: cli.ReplyDelay,
 	}
 	s.restore()
+	s.mu.Lock()
+	s.applySettingsToNodeLocked()
+	s.mu.Unlock()
 	if cfg.Events != nil {
 		cfg.Events(s.handleEvent)
 	}
@@ -470,6 +596,8 @@ type session struct {
 	rxLogMu   sync.Mutex
 	rxLogs    [][]byte
 	rxLogWake chan struct{}
+
+	signData []byte // data collected for CMD_SIGN_FINISH; nil when not signing
 }
 
 // send frames a payload as a device->app frame and writes it.
@@ -658,6 +786,13 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 		// A software node exposes no sensor settings.
 		return ss.send(serial.EncodeCustomVars(""))
 
+	case serial.CmdSetCustomVar:
+		if len(payload) < 4 {
+			return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+		}
+		// No sensor settings exist to set (firmware SensorManager default).
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+
 	case serial.CmdGetAutoaddConfig:
 		return s.getAutoaddConfig(ss)
 
@@ -665,14 +800,14 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 		return s.setAutoaddConfig(ss, payload)
 
 	case serial.CmdGetAdvertPath:
-		// No inbound advert-path cache is kept, so no path is known.
-		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+		return s.getAdvertPath(ss, payload)
 
 	case serial.CmdSyncNextMessage:
 		return s.sendNextMessage(ss)
 
 	case serial.CmdSetAdvertName:
 		if name, err := serial.ParseSetAdvertName(payload); err == nil {
+			name = truncateUTF8(name, maxNameLen)
 			s.setName(name)
 			s.log.Info("advert name set", "name", name)
 		}
@@ -685,15 +820,55 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 		return s.setAdvertLatLon(ss, payload)
 
 	case serial.CmdSetOtherParams:
-		// Only the advert location policy (byte 3) is kept. The other
-		// preferences are accepted and dropped.
-		if len(payload) >= 4 {
-			s.mu.Lock()
-			s.advLocPolicy = payload[3]
-			s.saveSettingsLocked()
-			s.mu.Unlock()
+		return s.setOtherParams(ss, payload)
+
+	case serial.CmdSetPathHashMode:
+		return s.setPathHashMode(ss, payload)
+
+	case serial.CmdSendChannelData:
+		return s.sendChannelData(ss, payload)
+
+	case serial.CmdSendRawData:
+		return s.sendRawDataCmd(ss, payload)
+
+	case serial.CmdSendRawPacket:
+		return s.sendRawPacketCmd(ss, payload)
+
+	case serial.CmdSignStart, serial.CmdSignData, serial.CmdSignFinish:
+		return s.signCmd(ss, payload)
+
+	case serial.CmdSendControlData:
+		return s.sendControlData(ss, payload)
+
+	case serial.CmdSendPathDiscoveryReq:
+		return s.sendPathDiscovery(ss, payload)
+
+	case serial.CmdExportPrivateKey:
+		return ss.send([]byte{serial.RespCodeDisabled})
+
+	case serial.CmdGetAllowedRepeatFreq:
+		// No ranges: a software node has no radio to repeat on.
+		return ss.send([]byte{serial.RespAllowedRepeatFreq})
+
+	case serial.CmdHasConnection, serial.CmdLogout:
+		if len(payload) < 1+32 {
+			return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
 		}
-		return ss.send(serial.EncodeOK())
+		id := core.MeshCoreID(payload[1:33])
+		if payload[0] == serial.CmdLogout {
+			if s.logout != nil {
+				s.logout(id)
+			}
+			return ss.send(serial.EncodeOK())
+		}
+		if s.hasConnection != nil && s.hasConnection(id) {
+			return ss.send(serial.EncodeOK())
+		}
+		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+
+	case serial.CmdImportPrivateKey:
+		// Disabled, like export: the app never replaces the node's identity.
+		return ss.send([]byte{serial.RespCodeDisabled})
 
 	default:
 		// Log the opcode so a real client's command sequence reveals what to
@@ -704,24 +879,65 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 	}
 }
 
+// setOtherParams handles CMD_SET_OTHER_PARAMS:
+// [cmd][manual_add][telemetry_modes][adv_loc_policy][multi_acks], where each
+// field after manual_add is optional.
+func (s *Server) setOtherParams(ss *session, payload []byte) error {
+	if len(payload) < 2 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	s.mu.Lock()
+	s.manualAdd = payload[1]
+	if len(payload) >= 3 {
+		s.telemetryModes = payload[2] & 0x3F
+	}
+	if len(payload) >= 4 {
+		s.advLocPolicy = payload[3]
+	}
+	if len(payload) >= 5 {
+		s.multiAcks = payload[4]
+	}
+	s.settingsChangedLocked()
+	s.mu.Unlock()
+	return ss.send(serial.EncodeOK())
+}
+
+// setPathHashMode handles CMD_SET_PATH_HASH_MODE: [cmd][0][mode].
+func (s *Server) setPathHashMode(ss *session, payload []byte) error {
+	if len(payload) < 3 || payload[1] != 0 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	if payload[2] >= 3 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	s.mu.Lock()
+	s.pathHashMode = payload[2]
+	s.settingsChangedLocked()
+	s.mu.Unlock()
+	return ss.send(serial.EncodeOK())
+}
+
 // selfInfo builds the SELF_INFO reply from the node's key and the current
 // (mutable) identity: name and radio params may have been changed by SET_*
 // commands since construction.
 func (s *Server) selfInfo() []byte {
 	s.mu.RLock()
 	si := &serial.SelfInfo{
-		AdvType:      s.id.AdvType,
-		TxPower:      s.txPower,
-		MaxTxPower:   s.id.MaxTxPower,
-		PublicKey:    s.node.PublicKey(),
-		AdvLat:       s.advLat,
-		AdvLon:       s.advLon,
-		AdvLocPolicy: s.advLocPolicy,
-		RadioFreq:    s.radioFreqKHz,
-		RadioBw:      s.radioBwHz,
-		RadioSf:      s.radioSF,
-		RadioCr:      s.radioCR,
-		Name:         s.name,
+		AdvType:           s.id.AdvType,
+		TxPower:           s.txPower,
+		MaxTxPower:        s.id.MaxTxPower,
+		PublicKey:         s.node.PublicKey(),
+		AdvLat:            s.advLat,
+		AdvLon:            s.advLon,
+		AdvLocPolicy:      s.advLocPolicy,
+		MultiAcks:         s.multiAcks,
+		TelemetryMode:     s.telemetryModes,
+		ManualAddContacts: s.manualAdd,
+		RadioFreq:         s.radioFreqKHz,
+		RadioBw:           s.radioBwHz,
+		RadioSf:           s.radioSF,
+		RadioCr:           s.radioCR,
+		Name:              s.name,
 	}
 	s.mu.RUnlock()
 	return si.Encode()
@@ -939,6 +1155,9 @@ func (s *Server) channelIndexForKey(key []byte) (uint8, bool) {
 // through the node, reply RESP_CODE_SENT, and push PUSH_CODE_SEND_CONFIRMED when
 // the recipient acknowledges.
 func (s *Server) sendTextMsg(ss *session, payload []byte) error {
+	if s.sendMessage != nil {
+		return s.sendTextMsgV2(ss, payload)
+	}
 	if s.sendDM == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
 	}
@@ -980,7 +1199,7 @@ func (s *Server) sendTextMsg(ss *session, payload []byte) error {
 	start := time.Now()
 	flood, err := s.sendDM(ss.ctx, ct.ID, req.Text, req.TxtType, req.Attempt, func() {
 		rtt := uint32(time.Since(start).Milliseconds())
-		_ = ss.send(serial.EncodeSendConfirmed(token, rtt))
+		s.pushToSessions(serial.EncodeSendConfirmed(token, rtt))
 	})
 	if err != nil {
 		s.log.Warn("send failed", "to", ct.ID.String(), "error", err)
@@ -996,11 +1215,62 @@ func (s *Server) sendTextMsg(ss *session, payload []byte) error {
 	return ss.send(serial.EncodeSent(sentType, token, estTimeout))
 }
 
+// sendTextMsgV2 handles CMD_SEND_TXT_MSG through Config.SendMessage, which
+// reports the real ACK hash and timeout (firmware MyMesh CMD_SEND_TXT_MSG).
+func (s *Server) sendTextMsgV2(ss *session, payload []byte) error {
+	req, err := serial.ParseSendTxtMsg(payload)
+	if err != nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	ct := s.resolveContact(req.DestPrefix)
+	if ct == nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+	}
+	switch req.TxtType {
+	case serial.TxtTypePlain, serial.TxtTypeCLI, serial.TxtTypeCLICommand:
+	default:
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+
+	// The ACK can arrive before SendMessage returns the hash it is matched by.
+	var expected atomic.Uint32
+	ready := make(chan struct{})
+	start := time.Now()
+	res, err := s.sendMessage(ss.ctx, ct.ID, MessageRequest{
+		Text:      req.Text,
+		TxtType:   req.TxtType,
+		Attempt:   req.Attempt,
+		Timestamp: req.SenderTS,
+		OnACK: func() {
+			<-ready
+			// Firmware pushes to whichever app is connected, which may have
+			// reconnected since sending.
+			if ack := expected.Load(); ack != 0 {
+				s.pushToSessions(serial.EncodeSendConfirmed(ack, uint32(time.Since(start).Milliseconds())))
+			}
+		},
+	})
+	if err == nil {
+		expected.Store(res.ExpectedACK)
+	}
+	close(ready)
+	if err != nil {
+		s.log.Warn("send failed", "to", ct.ID.String(), "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+
+	sentType := uint8(serial.SentTypeDirect)
+	if res.Flood {
+		sentType = serial.SentTypeFlood
+	}
+	return ss.send(serial.EncodeSent(sentType, res.ExpectedACK, uint32(res.EstTimeout.Milliseconds())))
+}
+
 // sendChannelMsg handles CMD_SEND_CHANNEL_TXT_MSG. Unlike a direct message, the
 // firmware replies with RESP_CODE_OK (not RESP_CODE_SENT) and there is no
 // delivery confirmation: group messages are unacknowledged broadcasts.
 func (s *Server) sendChannelMsg(ss *session, payload []byte) error {
-	if s.sendChannel == nil {
+	if s.sendChannel == nil && s.sendChanMsg == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
 	}
 	req, err := serial.ParseSendChannelTxtMsg(payload)
@@ -1014,7 +1284,14 @@ func (s *Server) sendChannelMsg(ss *session, payload []byte) error {
 	if key == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
 	}
-	if err := s.sendChannel(ss.ctx, key, req.Text); err != nil {
+	name := s.Name()
+	if s.sendChanMsg != nil {
+		err = s.sendChanMsg(ss.ctx, key, name, req.Text, req.SenderTS)
+	} else {
+		prefix := name + ": "
+		err = s.sendChannel(ss.ctx, key, prefix+truncateUTF8(req.Text, codec.MaxTextLen-len(prefix)))
+	}
+	if err != nil {
 		s.log.Warn("channel send failed", "channel", req.ChannelIdx, "error", err)
 		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
 	}
@@ -1049,7 +1326,9 @@ func (s *Server) sendNextMessage(ss *session) error {
 
 	v3 := ss.appTargetVer >= 3
 	var frame []byte
-	if qm.isChannel {
+	if qm.isData {
+		frame = encodeChannelDataRecv(qm)
+	} else if qm.isChannel {
 		frame = serial.EncodeChannelMsgRecv(v3, qm.snr, qm.channelIdx, qm.pathLen, qm.txtType, qm.senderTS, qm.text)
 	} else {
 		frame = serial.EncodeContactMsgRecv(v3, qm.snr, qm.senderPrefix[:], qm.pathLen, qm.txtType, qm.senderTS, qm.text)
@@ -1067,8 +1346,11 @@ func (s *Server) handleEvent(evt any) {
 		}
 	case *event.GroupTextReceived:
 		s.enqueueChannel(e)
+	case *event.GroupDataReceived:
+		s.enqueueChannelData(e)
 	case *event.AdvertReceived:
 		s.pushAdvert(e)
+		s.recordAdvertPath(e)
 	case *event.LoginResponse:
 		s.pushLoginSuccess(e)
 	case *event.LoginFailed:
@@ -1085,6 +1367,17 @@ func (s *Server) handleEvent(evt any) {
 		s.pushToSessions(serial.EncodeBinaryResponse(e.Tag, e.Content))
 	case *event.TraceReceived:
 		s.pushTraceData(e)
+	case *event.ContactPathUpdated:
+		if e.Contact != nil {
+			s.NotifyPathUpdated(e.Contact.ID)
+		}
+	case *event.ContactsFull:
+		s.NotifyContactsFull()
+	case *event.PathDiscoveryResponse:
+		s.pushPathDiscovery(e)
+	case *event.PacketReceived:
+		s.pushControlData(e.RawPacket)
+		s.pushRawData(e.RawPacket)
 	}
 }
 
@@ -1152,7 +1445,7 @@ func (s *Server) pushStatusResponse(e *event.StatusResponse) {
 func (s *Server) sendTelemetryReq(ss *session, payload []byte) error {
 	if len(payload) <= 4 {
 		pk := s.node.PublicKey()
-		return ss.send(serial.EncodeTelemetryResponse(pk[:6], nil))
+		return ss.send(serial.EncodeTelemetryResponse(pk[:6], s.selfTelemetry()))
 	}
 	if s.sendTelemetry == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
@@ -1171,6 +1464,12 @@ func (s *Server) sendTelemetryReq(ss *session, payload []byte) error {
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
 	return ss.send(serial.EncodeSent(serial.SentTypeFlood, tag, 12000))
+}
+
+// selfTelemetry is the CayenneLPP reading firmware always reports for itself:
+// battery voltage on the self channel.
+func (s *Server) selfTelemetry() []byte {
+	return telemetry.AppendVoltage(nil, telemetry.ChannelSelf, s.id.BatteryMilliVolts)
 }
 
 // pushTelemetryResponse emits PUSH_CODE_TELEMETRY_RESPONSE from a telemetry event.
@@ -1271,6 +1570,73 @@ func (s *Server) pushAdvert(e *event.AdvertReceived) {
 	}
 }
 
+// advertPath is the route an advert took to reach us (firmware AdvertPath).
+type advertPath struct {
+	prefix  [7]byte
+	recvTS  uint32
+	pathLen uint8
+	path    []byte
+}
+
+// advertPathTableSize is firmware's ADVERT_PATH_TABLE_SIZE.
+const advertPathTableSize = 16
+
+// recordAdvertPath caches the inbound path of an advert, replacing the entry
+// for the same node or else the oldest (firmware onDiscoveredContact).
+func (s *Server) recordAdvertPath(e *event.AdvertReceived) {
+	if e.Contact == nil || e.RawPacket == nil {
+		return
+	}
+	ap := advertPath{
+		recvTS:  s.node.Clock().GetCurrentTime(),
+		pathLen: e.RawPacket.PathLen,
+		path:    slices.Clone(e.RawPacket.Path),
+	}
+	copy(ap.prefix[:], e.Contact.ID[:])
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := slices.IndexFunc(s.advertPaths, func(p advertPath) bool { return p.prefix == ap.prefix }); i >= 0 {
+		s.advertPaths[i] = ap
+		return
+	}
+	if len(s.advertPaths) < advertPathTableSize {
+		s.advertPaths = append(s.advertPaths, ap)
+		return
+	}
+	oldest := 0
+	for i, p := range s.advertPaths {
+		if p.recvTS < s.advertPaths[oldest].recvTS {
+			oldest = i
+		}
+	}
+	s.advertPaths[oldest] = ap
+}
+
+// getAdvertPath handles CMD_GET_ADVERT_PATH: [cmd][reserved][pubkey 32]. It
+// replies [RESP_CODE_ADVERT_PATH][recv_ts u32][path_len][path].
+func (s *Server) getAdvertPath(ss *session, payload []byte) error {
+	if len(payload) < 2+32 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	var prefix [7]byte
+	copy(prefix[:], payload[2:])
+	s.mu.RLock()
+	i := slices.IndexFunc(s.advertPaths, func(p advertPath) bool { return p.prefix == prefix })
+	var ap advertPath
+	if i >= 0 {
+		ap = s.advertPaths[i]
+	}
+	s.mu.RUnlock()
+	if i < 0 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+	}
+	b := []byte{serial.RespCodeAdvertPath}
+	b = binary.LittleEndian.AppendUint32(b, ap.recvTS)
+	b = append(b, ap.pathLen)
+	return ss.send(append(b, ap.path...))
+}
+
 // NotifyContactDeleted emits PUSH_CODE_CONTACT_DELETED. Wire it to the contact
 // store's overwrite/removal callback (e.g. ContactManager.SetOnContactOverwrite).
 func (s *Server) NotifyContactDeleted(id core.MeshCoreID) {
@@ -1278,13 +1644,13 @@ func (s *Server) NotifyContactDeleted(id core.MeshCoreID) {
 }
 
 // NotifyPathUpdated emits PUSH_CODE_PATH_UPDATED for a contact whose route
-// changed. meshcore-go has no dedicated path-changed signal, so wire this from
-// your own if you have one.
+// changed. The server calls it for event.ContactPathUpdated.
 func (s *Server) NotifyPathUpdated(id core.MeshCoreID) {
 	s.pushToSessions(serial.EncodePathUpdated([32]byte(id)))
 }
 
-// NotifyContactsFull emits PUSH_CODE_CONTACTS_FULL when the contact table is full.
+// NotifyContactsFull emits PUSH_CODE_CONTACTS_FULL when the contact table is
+// full. The server calls it for event.ContactsFull.
 func (s *Server) NotifyContactsFull() {
 	s.pushToSessions(serial.EncodeContactsFull())
 }
@@ -1300,6 +1666,11 @@ func (s *Server) enqueueDM(e *event.TextMessageReceived) {
 		text:     e.Message,
 	}
 	copy(qm.senderPrefix[:], e.From[:])
+	// The app reads a signed message's author from the 4 bytes before the
+	// text (firmware onSignedMessageRecv). Room servers post this way.
+	if e.TxtType == codec.TxtTypeSigned && len(e.SenderPubKeyPrefix) == 4 {
+		qm.text = string(e.SenderPubKeyPrefix) + qm.text
+	}
 	s.enqueue(qm)
 }
 
@@ -1323,6 +1694,220 @@ func (s *Server) enqueueChannel(e *event.GroupTextReceived) {
 	})
 }
 
+// enqueueChannelData queues an incoming group datagram as firmware's
+// onChannelDataRecv does, dropping any too large for one frame.
+func (s *Server) enqueueChannelData(e *event.GroupDataReceived) {
+	idx, ok := s.channelIndexForKey(e.ChannelKey)
+	if !ok || len(e.Data) > serial.MaxChannelDataLength {
+		return
+	}
+	pathLen, snr := receivedRoute(e.RawPacket)
+	s.enqueue(queuedMessage{
+		isData:     true,
+		channelIdx: idx,
+		pathLen:    pathLen,
+		snr:        snr,
+		dataType:   e.DataType,
+		data:       e.Data,
+	})
+}
+
+// encodeChannelDataRecv builds RESP_CODE_CHANNEL_DATA_RECV:
+// [code][snr][0][0][channel_idx][path_len][data_type u16][data_len][data].
+func encodeChannelDataRecv(qm queuedMessage) []byte {
+	b := []byte{serial.RespCodeChannelDataRecv, byte(qm.snr), 0, 0, qm.channelIdx, qm.pathLen}
+	b = binary.LittleEndian.AppendUint16(b, qm.dataType)
+	b = append(b, byte(len(qm.data)))
+	return append(b, qm.data...)
+}
+
+// sendChannelData handles CMD_SEND_CHANNEL_DATA:
+// [cmd][channel_idx][path_len][path][data_type u16][data], where path_len
+// 0xFF floods.
+func (s *Server) sendChannelData(ss *session, payload []byte) error {
+	if s.sendChanData == nil && s.sendChanPath == nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	if len(payload) < 4 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	pathLen := payload[2]
+	flood := pathLen == serial.PathLenUnknown
+	i := 3
+	if !flood {
+		info := codec.PathInfoFromWireByte(pathLen)
+		if !info.IsValid() {
+			return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+		}
+		i += info.ByteLen()
+	}
+	if (flood && s.sendChanData == nil) || (!flood && s.sendChanPath == nil) {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	if len(payload) < i+2 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	dataType := binary.LittleEndian.Uint16(payload[i : i+2])
+	data := payload[i+2:]
+	key := s.channelKey(payload[1])
+	switch {
+	case key == nil:
+		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+	case dataType == 0, len(data) > codec.MaxGroupDataLength: // 0 is DATA_TYPE_RESERVED
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	var err error
+	if flood {
+		err = s.sendChanData(ss.ctx, key, dataType, data)
+	} else {
+		err = s.sendChanPath(ss.ctx, key, pathLen, payload[3:i], dataType, data)
+	}
+	if err != nil {
+		s.log.Warn("channel data send failed", "channel", payload[1], "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+	return ss.send(serial.EncodeOK())
+}
+
+// sendRawDataCmd handles CMD_SEND_RAW_DATA: [cmd][path_len][path][data],
+// with at least 4 bytes of data. Flood (path_len 0xFF) is not supported, as
+// in firmware.
+func (s *Server) sendRawDataCmd(ss *session, payload []byte) error {
+	if s.sendRawData == nil || len(payload) < 6 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	pathLen := payload[1]
+	info := codec.PathInfoFromWireByte(pathLen)
+	if pathLen == serial.PathLenUnknown || !info.IsValid() {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	i := 2 + info.ByteLen()
+	if i+4 > len(payload) {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	if err := s.sendRawData(ss.ctx, pathLen, payload[2:i], payload[i:]); err != nil {
+		s.log.Warn("raw data send failed", "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+	return ss.send(serial.EncodeOK())
+}
+
+// sendRawPacketCmd handles CMD_SEND_RAW_PACKET: [cmd][priority][packet].
+func (s *Server) sendRawPacketCmd(ss *session, payload []byte) error {
+	if s.sendRawPacket == nil || len(payload) < 4 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	pkt := &codec.Packet{}
+	if err := pkt.ReadFrom(payload[2:]); err != nil || pkt.PayloadVersion() != codec.PayloadVer1 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	if err := s.sendRawPacket(ss.ctx, pkt, payload[1]); err != nil {
+		s.log.Warn("raw packet send failed", "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+	return ss.send(serial.EncodeOK())
+}
+
+// pushRawData pushes a RAW_CUSTOM packet that reached us directly as
+// PUSH_CODE_RAW_DATA: [code][snr][rssi][0xFF][payload] (firmware
+// onRawDataRecv). Like firmware, it is not queued for an absent app.
+func (s *Server) pushRawData(pkt *codec.Packet) {
+	if pkt == nil || pkt.PayloadType() != codec.PayloadTypeRawCustom || pkt.IsFlood() || pkt.HopCount() != 0 {
+		return
+	}
+	b := []byte{serial.PushCodeRawData, byte(pkt.SNR), 0, 0xFF}
+	s.pushToSessions(append(b, pkt.Payload...))
+}
+
+// maxSignDataLen is firmware's MAX_SIGN_DATA_LEN.
+const maxSignDataLen = 8 * 1024
+
+// signCmd handles the signing sequence: SIGN_START replies with the most data
+// it accepts, each SIGN_DATA appends a chunk, and SIGN_FINISH replies with the
+// signature (firmware MyMesh CMD_SIGN_*).
+func (s *Server) signCmd(ss *session, payload []byte) error {
+	if s.sign == nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	switch payload[0] {
+	case serial.CmdSignStart:
+		ss.signData = make([]byte, 0, maxSignDataLen)
+		b := []byte{serial.RespCodeSignStart, 0}
+		return ss.send(binary.LittleEndian.AppendUint32(b, maxSignDataLen))
+	case serial.CmdSignData:
+		switch {
+		case len(payload) < 2:
+			return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+		case ss.signData == nil:
+			return ss.send(serial.EncodeErr(serial.ErrCodeBadState))
+		case len(ss.signData)+len(payload)-1 > maxSignDataLen:
+			return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+		}
+		ss.signData = append(ss.signData, payload[1:]...)
+		return ss.send(serial.EncodeOK())
+	default:
+		if ss.signData == nil {
+			return ss.send(serial.EncodeErr(serial.ErrCodeBadState))
+		}
+		sig := s.sign(ss.signData)
+		ss.signData = nil
+		return ss.send(append([]byte{serial.RespCodeSignature}, sig...))
+	}
+}
+
+// sendControlData handles CMD_SEND_CONTROL_DATA: [cmd][data], where data's
+// first byte has the 0x80 flag.
+func (s *Server) sendControlData(ss *session, payload []byte) error {
+	if s.sendControl == nil || len(payload) < 2 || payload[1]&0x80 == 0 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	if err := s.sendControl(ss.ctx, payload[1:]); err != nil {
+		s.log.Warn("control data send failed", "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+	return ss.send(serial.EncodeOK())
+}
+
+// pushControlData pushes a zero-hop CONTROL packet carrying app data as
+// PUSH_CODE_CONTROL_DATA: [code][snr][rssi][path_len][payload] (firmware
+// Mesh::onRecvPacket and onControlDataRecv). Like firmware, it is not queued
+// for an app that isn't connected.
+func (s *Server) pushControlData(pkt *codec.Packet) {
+	if pkt == nil || pkt.PayloadType() != codec.PayloadTypeControl || pkt.IsFlood() ||
+		pkt.HopCount() != 0 || len(pkt.Payload) == 0 || pkt.Payload[0]&0x80 == 0 {
+		return
+	}
+	b := []byte{serial.PushCodeControlData, byte(pkt.SNR), 0, pkt.PathLen}
+	s.pushToSessions(append(b, pkt.Payload...))
+}
+
+// sendPathDiscovery handles CMD_SEND_PATH_DISCOVERY_REQ: [cmd][0][pubkey 32].
+// The request always floods, so SENT reports a flood.
+func (s *Server) sendPathDiscovery(ss *session, payload []byte) error {
+	if s.sendDiscovery == nil || len(payload) < 2+32 || payload[1] != 0 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	to := core.MeshCoreID(payload[2:34])
+	if s.node.Contacts().GetByPubKey(to) == nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+	}
+	tag, est, err := s.sendDiscovery(ss.ctx, to)
+	if err != nil {
+		s.log.Warn("path discovery failed", "to", to.String(), "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+	return ss.send(serial.EncodeSent(serial.SentTypeFlood, tag, uint32(est.Milliseconds())))
+}
+
+// pushPathDiscovery emits PUSH_CODE_PATH_DISCOVERY_RESPONSE:
+// [code][0][pubkey prefix 6][out_path_len][out_path][in_path_len][in_path].
+func (s *Server) pushPathDiscovery(e *event.PathDiscoveryResponse) {
+	b := append([]byte{serial.PushCodePathDiscoveryResponse, 0}, e.From[:6]...)
+	b = append(append(b, e.OutPathLen), e.OutPath...)
+	b = append(append(b, e.InPathLen), e.InPath...)
+	s.pushToSessions(b)
+}
+
 // receivedRoute returns the path_len byte and SNR (0.25 dB units) reported for a
 // received message. As in firmware, only floods carry a path_len; 0xFF means the
 // message arrived direct.
@@ -1336,10 +1921,23 @@ func receivedRoute(pkt *codec.Packet) (pathLen uint8, snr int8) {
 	return pkt.PathLen, pkt.SNR
 }
 
+// offlineQueueSize is firmware's OFFLINE_QUEUE_SIZE.
+const offlineQueueSize = 16
+
 // enqueue appends a message to the offline queue and tickles connected apps.
+// When the queue is full, firmware's addToOfflineQueue makes room by dropping
+// the oldest channel message, and drops the new message if there is none.
 func (s *Server) enqueue(qm queuedMessage) {
 	s.msgMu.Lock()
-	s.queue = append(s.queue, qm)
+	if len(s.queue) >= offlineQueueSize {
+		if i := slices.IndexFunc(s.queue, func(m queuedMessage) bool { return m.isChannel }); i >= 0 {
+			s.queue = append(slices.Delete(s.queue, i, i+1), qm)
+		} else {
+			s.log.Warn("offline queue full, dropping message")
+		}
+	} else {
+		s.queue = append(s.queue, qm)
+	}
 	s.msgMu.Unlock()
 	s.pushToSessions(serial.EncodeMsgWaiting())
 }
@@ -1406,6 +2004,9 @@ func (s *Server) deviceInfo() []byte {
 		Manufacturer:     s.id.Manufacturer,
 		FirmwareVersion:  s.id.FirmwareVersion,
 	}
+	s.mu.RLock()
+	di.PathHashMode = s.pathHashMode
+	s.mu.RUnlock()
 	return di.Encode()
 }
 
@@ -1427,9 +2028,8 @@ func (s *Server) sendContacts(ss *session, payload []byte) error {
 		return true
 	})
 
-	// Count is the number of Contact frames that follow; the client terminates
-	// on EndOfContacts regardless (matching real-firmware incremental sync).
-	if err := ss.send(serial.EncodeContactsStart(uint32(len(matched)))); err != nil {
+	// Firmware sends the total count, not the filtered count.
+	if err := ss.send(serial.EncodeContactsStart(uint32(s.node.Contacts().Count()))); err != nil {
 		return err
 	}
 	for _, c := range matched {
@@ -1555,7 +2155,7 @@ func (s *Server) setRadioParams(ss *session, payload []byte) error {
 	}
 	s.mu.Lock()
 	s.radioFreqKHz, s.radioBwHz, s.radioSF, s.radioCR = rp.Freq, rp.Bw, rp.SF, rp.CR
-	s.saveSettingsLocked()
+	s.settingsChangedLocked()
 	s.mu.Unlock()
 	return ss.send(serial.EncodeOK())
 }
@@ -1584,7 +2184,7 @@ func (s *Server) setTuningParams(ss *session, payload []byte) error {
 	}
 	s.mu.Lock()
 	s.rxDelay, s.airtimeFactor = rx, af
-	s.saveSettingsLocked()
+	s.settingsChangedLocked()
 	s.mu.Unlock()
 	return ss.send(serial.EncodeOK())
 }
@@ -1616,7 +2216,7 @@ func (s *Server) setAutoaddConfig(ss *session, payload []byte) error {
 	if hasHops {
 		s.autoaddMaxHops = hops
 	}
-	s.saveSettingsLocked()
+	s.settingsChangedLocked()
 	s.mu.Unlock()
 	return ss.send(serial.EncodeOK())
 }
@@ -1716,4 +2316,22 @@ func contactToWire(c *contact.ContactInfo) *serial.Contact {
 // degToFixed converts degrees to the firmware's fixed-point degrees x1e6.
 func degToFixed(deg float64) int32 {
 	return int32(math.Round(deg * 1e6))
+}
+
+// maxNameLen is the longest node name firmware stores (node_name[32] with
+// its terminator).
+const maxNameLen = 31
+
+// truncateUTF8 cuts s to at most n bytes without splitting a character.
+func truncateUTF8(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

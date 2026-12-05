@@ -6,6 +6,7 @@ import (
 
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
+	"github.com/kabili207/meshcore-go/device/router"
 )
 
 // AddChannel registers a group channel by its pre-shared key and returns the
@@ -61,13 +62,35 @@ func (b *BaseNode) channelKeys(hash uint8) [][]byte {
 	return out
 }
 
+// GroupSendOptions controls how SendGroupText and SendGroupData send a packet.
+type GroupSendOptions struct {
+	// Scope is the region scope for this packet. A zero key sends un-scoped.
+	// Nil uses the router's send scope (Router.SetSendScope).
+	Scope *router.TransportKey
+
+	// AsRelay floods the packet as though this node had already relayed it
+	// once (see Router.SendFloodAsRelay), for bridges injecting traffic from
+	// another network.
+	AsRelay bool
+
+	// Timestamp stamps a group text. Zero uses the node clock. Group data
+	// carries no timestamp.
+	Timestamp uint32
+
+	// Direct sends the packet along Path instead of flooding it, as firmware
+	// does for a channel datagram with an app-supplied path. PathLen is the
+	// wire path_len byte; zero reaches neighbors only. Scope and AsRelay are
+	// ignored for a direct send.
+	Direct  bool
+	PathLen uint8
+	Path    []byte
+}
+
 // SendChannelText sends a plain group text message on the channel identified by
 // key. The text is sent as-is; callers that want firmware-style attribution
 // should format it as "name: message". The channel need not be registered.
 func (b *BaseNode) SendChannelText(key []byte, text string) error {
-	hash := crypto.ComputeChannelHash(key)
-	plaintext := crypto.BuildGrpTxtPlaintext(b.clock.GetCurrentTime(), text)
-	return b.sendGroup(codec.PayloadTypeGrpTxt, hash, key, plaintext)
+	return b.SendGroupText(key, text, GroupSendOptions{})
 }
 
 // SendChannelTextAsRelay sends a plain group text like SendChannelText, but
@@ -76,34 +99,54 @@ func (b *BaseNode) SendChannelText(key []byte, text string) error {
 // through this repeater. Intended for bridges injecting traffic from another
 // network onto a channel.
 func (b *BaseNode) SendChannelTextAsRelay(key []byte, text string) error {
-	hash := crypto.ComputeChannelHash(key)
-	plaintext := crypto.BuildGrpTxtPlaintext(b.clock.GetCurrentTime(), text)
-	return b.sendGroupWith(codec.PayloadTypeGrpTxt, hash, key, plaintext, b.Router.SendFloodAsRelay)
+	return b.SendGroupText(key, text, GroupSendOptions{AsRelay: true})
 }
 
 // SendChannelData sends a binary group datagram on the channel identified by key.
 // The channel need not be registered.
 func (b *BaseNode) SendChannelData(key []byte, dataType uint16, data []byte) error {
-	hash := crypto.ComputeChannelHash(key)
+	return b.SendGroupData(key, dataType, data, GroupSendOptions{})
+}
+
+// SendGroupText sends a plain group text on the channel identified by key, as
+// SendChannelText does, with per-send options. The text is sent as-is.
+func (b *BaseNode) SendGroupText(key []byte, text string, opts GroupSendOptions) error {
+	ts := opts.Timestamp
+	if ts == 0 {
+		ts = b.clock.GetCurrentTime()
+	}
+	plaintext := crypto.BuildGrpTxtPlaintext(ts, text)
+	return b.sendGroup(codec.PayloadTypeGrpTxt, key, plaintext, opts)
+}
+
+// SendGroupData sends a binary group datagram on the channel identified by key,
+// as SendChannelData does, with per-send options.
+func (b *BaseNode) SendGroupData(key []byte, dataType uint16, data []byte, opts GroupSendOptions) error {
 	plaintext := crypto.BuildGrpDataPlaintext(dataType, data)
-	return b.sendGroup(codec.PayloadTypeGrpData, hash, key, plaintext)
+	return b.sendGroup(codec.PayloadTypeGrpData, key, plaintext, opts)
 }
 
-// sendGroup encrypts a group plaintext with the channel key and floods it.
-func (b *BaseNode) sendGroup(payloadType, channelHash uint8, key, plaintext []byte) error {
-	return b.sendGroupWith(payloadType, channelHash, key, plaintext, b.Router.SendFloodScoped)
-}
-
-// sendGroupWith encrypts a group plaintext and hands the packet to send, letting
-// the caller pick the flood variant (ordinary origin vs. relay-origin).
-func (b *BaseNode) sendGroupWith(payloadType, channelHash uint8, key, plaintext []byte, send func(*codec.Packet)) error {
+// sendGroup encrypts a group plaintext with the channel key and sends it.
+func (b *BaseNode) sendGroup(payloadType uint8, key, plaintext []byte, opts GroupSendOptions) error {
 	encrypted, err := crypto.EncryptGroupMessage(plaintext, key)
 	if err != nil {
 		return fmt.Errorf("encrypt group message: %w", err)
 	}
 	mac, ciphertext := codec.SplitMAC(encrypted)
-	payload := codec.BuildGroupPayload(channelHash, mac, ciphertext)
+	payload := codec.BuildGroupPayload(crypto.ComputeChannelHash(key), mac, ciphertext)
 	pkt := codec.NewPacket(payloadType, codec.RouteTypeFlood, payload)
-	send(pkt)
+
+	switch {
+	case opts.Direct:
+		b.Router.SendDirectPath(pkt, opts.PathLen, opts.Path, 0)
+	case opts.AsRelay && opts.Scope != nil:
+		b.Router.SendFloodAsRelayWithKey(pkt, *opts.Scope)
+	case opts.AsRelay:
+		b.Router.SendFloodAsRelay(pkt)
+	case opts.Scope != nil:
+		b.Router.SendFloodWithKey(pkt, *opts.Scope)
+	default:
+		b.Router.SendFloodScoped(pkt)
+	}
 	return nil
 }

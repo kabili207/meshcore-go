@@ -26,6 +26,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	sloghelper "github.com/kabili207/slog-helper"
 
@@ -43,6 +44,10 @@ import (
 	serialtransport "github.com/kabili207/meshcore-go/transport/serial"
 	udptransport "github.com/kabili207/meshcore-go/transport/udp"
 )
+
+// batteryMilliVolts is reported to the app and in telemetry. A software node
+// has no battery, so this is a fixed full-charge value.
+const batteryMilliVolts = 4200
 
 func main() {
 	sloghelper.InitFromEnv()
@@ -167,17 +172,47 @@ func run() error {
 			RadioBWkHz:   *bw,
 			RadioSF:      uint8(*sf),
 			RadioCR:      uint8(*cr),
+
+			BatteryMilliVolts: batteryMilliVolts,
 		},
 		Events: func(h func(evt any)) { comp.OnEvent(h) },
-		SendDM: func(ctx context.Context, to core.MeshCoreID, text string, txtType, attempt uint8, onAck func()) (bool, error) {
-			ct := comp.Base().Contacts().GetByPubKey(to)
-			flood := ct == nil || !ct.HasDirectPath()
-			err := comp.SendText(ctx, to, text,
-				node.WithTxtType(txtType), node.WithAttempt(attempt), node.WithOnACK(onAck))
-			return flood, err
+		SendMessage: func(_ context.Context, to core.MeshCoreID, req companion.MessageRequest) (companion.MessageResult, error) {
+			res, err := comp.SendMessage(to, req.Text, node.MessageOptions{
+				TxtType:   req.TxtType,
+				Timestamp: req.Timestamp,
+				Attempt:   req.Attempt,
+				OnACK:     req.OnACK,
+			})
+			return companion.MessageResult(res), err
 		},
-		SendChannel: func(_ context.Context, channelKey []byte, text string) error {
-			return comp.SendChannelText(channelKey, text)
+		SendChannelMessage: func(_ context.Context, channelKey []byte, senderName, text string, timestamp uint32) error {
+			return comp.SendChannelMessage(channelKey, senderName, text, node.GroupSendOptions{Timestamp: timestamp})
+		},
+		SendChannelData: func(_ context.Context, channelKey []byte, dataType uint16, data []byte) error {
+			return comp.Base().SendGroupData(channelKey, dataType, data, node.GroupSendOptions{})
+		},
+		SendChannelDataPath: func(_ context.Context, channelKey []byte, pathLen uint8, path []byte, dataType uint16, data []byte) error {
+			return comp.Base().SendGroupData(channelKey, dataType, data, node.GroupSendOptions{Direct: true, PathLen: pathLen, Path: path})
+		},
+		ApplySettings: func(st companion.Settings) {
+			r := comp.Base().Router
+			r.SetPathHashMode(st.PathHashMode)
+			r.SetRadio(router.RadioParams{
+				FrequencyMHz:    float64(st.RadioFreqKHz) / 1000,
+				BandwidthKHz:    float64(st.RadioBwHz) / 1000,
+				SpreadingFactor: st.RadioSF,
+				CodingRate:      st.RadioCR,
+			})
+			r.SetAirtimeFactor(float64(st.AirtimeFactor) / 1000)
+			comp.Base().SetExtraAckTransmits(int(st.MultiAcks))
+			policy := node.AutoAddPolicy(st.AutoAddPolicy())
+			comp.SetAutoAddPolicy(&policy)
+			comp.SetTelemetryPolicy(&node.TelemetryPolicy{
+				Base:              st.TelemetryModes & 3,
+				Location:          st.TelemetryModes >> 2 & 3,
+				Environment:       st.TelemetryModes >> 4 & 3,
+				BatteryMilliVolts: batteryMilliVolts,
+			})
 		},
 		SendLogin: func(_ context.Context, to core.MeshCoreID, password string) error {
 			_, err := comp.SendLogin(to, password)
@@ -203,6 +238,22 @@ func run() error {
 			return comp.SendTrace(tag, authCode, flags, path)
 		},
 		SetFloodScope: comp.SetSendScope,
+		SendControlData: func(_ context.Context, data []byte) error {
+			return comp.Base().SendControlData(data)
+		},
+		SendPathDiscovery: func(_ context.Context, to core.MeshCoreID) (uint32, time.Duration, error) {
+			return comp.SendPathDiscoveryReq(to)
+		},
+		Sign: comp.Base().Sign,
+		SendRawData: func(_ context.Context, pathLen uint8, path, data []byte) error {
+			return comp.Base().SendRawData(pathLen, path, data)
+		},
+		SendRawPacket: func(_ context.Context, pkt *codec.Packet, priority uint8) error {
+			comp.Base().Router.SendRaw(pkt, priority)
+			return nil
+		},
+		HasConnection: comp.IsConnected,
+		Logout:        comp.Logout,
 		SendSelfAdvert: func(_ context.Context, appData *codec.AdvertAppData, flood bool, scope router.TransportKey) error {
 			return comp.SendSelfAdvert(appData, flood, scope)
 		},

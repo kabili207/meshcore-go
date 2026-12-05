@@ -11,6 +11,7 @@ import (
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
 	"github.com/kabili207/meshcore-go/device/contact"
+	"github.com/kabili207/meshcore-go/device/event"
 	"github.com/kabili207/meshcore-go/transport"
 )
 
@@ -246,7 +247,7 @@ func TestFloodedAckForOurMessageRetriesReturnPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash := crypto.ComputeAckHash(codec.TrimTxtMsgContent(plain, content), id[:])
+	hash := crypto.ComputeAckHash(codec.TrimTxtMsgContent(plain, content), comp.base.id[:])
 
 	unknown := codec.NewPacket(codec.PayloadTypeAck, codec.RouteTypeFlood, codec.BuildAckPayload(hash+1))
 	comp.base.processPacket(unknown, transport.PacketSourceMQTT)
@@ -277,7 +278,9 @@ func TestOnlyCompanionsRetryReturnPath(t *testing.T) {
 func TestReturnPathRetryDelayed(t *testing.T) {
 	t.Parallel()
 	node, ct, peer := startedNode(t, []byte{0x33})
-	node.reciprocatePath = func(*codec.PathContent) bool { return true }
+	node.reciprocatePath = func(*codec.Packet, transport.PacketSource, *contact.ContactInfo, *codec.PathContent) (bool, bool) {
+		return true, false
+	}
 
 	start := time.Now()
 	node.processPacket(buildResponseFrom(t, node, peer, codec.RouteTypeFlood, []byte{0x11}), transport.PacketSourceMQTT)
@@ -289,5 +292,33 @@ func TestReturnPathRetryDelayed(t *testing.T) {
 	}
 	if got := time.Since(start); got < returnPathRetryDelay {
 		t.Errorf("retry sent after %v, want at least %v", got, returnPathRetryDelay)
+	}
+}
+
+// Firmware's onContactPathRecv reports the new route (onContactPathUpdated)
+// before handling the ACK or response the PATH carries.
+func TestPathEmitsContactPathUpdated(t *testing.T) {
+	comp, _ := newTestCompanion(t)
+	col := &eventCollector{}
+	comp.OnEvent(col.handler)
+	peer, id := addPathPeer(t, comp.base)
+	route := []byte{0x33, 0x44}
+
+	comp.base.processPacket(buildPathFrom(t, comp.base, peer, codec.RouteTypeFlood, []byte{0x11}, route, codec.PayloadTypeAck, make([]byte, 4)), transport.PacketSourceMQTT)
+
+	var order []string
+	for _, e := range col.get() {
+		switch e := e.(type) {
+		case *event.ContactPathUpdated:
+			order = append(order, "path")
+			if e.Contact == nil || e.Contact.ID != id || !bytes.Equal(e.Contact.OutPath, route) {
+				t.Errorf("ContactPathUpdated contact = %+v, want %s via %x", e.Contact, id, route)
+			}
+		case *event.AckReceived:
+			order = append(order, "ack")
+		}
+	}
+	if len(order) != 2 || order[0] != "path" || order[1] != "ack" {
+		t.Errorf("event order = %v, want [path ack]", order)
 	}
 }

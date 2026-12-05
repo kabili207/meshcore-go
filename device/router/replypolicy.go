@@ -101,7 +101,7 @@ func (r *Router) ResolveReplyScope(origPkt *codec.Packet) TransportKey {
 // applies no flag mask: a region that denies forwarding is still the region the
 // request arrived on, and a reply to it belongs in the same scope.
 func (r *Router) matchScopeKey(pkt *codec.Packet) (TransportKey, bool) {
-	rm := r.cfg.RegionMap
+	rm := r.settings().RegionMap
 	if rm == nil {
 		return TransportKey{}, false
 	}

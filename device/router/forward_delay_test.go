@@ -25,13 +25,13 @@ func TestRetransmitDelayWindow(t *testing.T) {
 
 	var gotN int
 	r.randIntN = func(n int) int { gotN = n; return n - 1 }
-	if got := r.retransmitDelay(pkt, 0.5); got != time.Duration(wantMax)*time.Millisecond {
+	if got := r.retransmitDelay(pkt, r.settings().Radio, 0.5); got != time.Duration(wantMax)*time.Millisecond {
 		t.Errorf("max delay = %v, want %dms (5 x airtime x 0.5)", got, wantMax)
 	}
 	if gotN != wantMax+1 {
 		t.Errorf("random draw over [0, %d), want [0, %d]", gotN, wantMax)
 	}
-	if got := r.retransmitDelay(pkt, 0); got != 0 {
+	if got := r.retransmitDelay(pkt, r.settings().Radio, 0); got != 0 {
 		t.Errorf("factor 0 delay = %v, want 0", got)
 	}
 }

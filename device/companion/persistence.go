@@ -3,6 +3,7 @@ package companion
 import (
 	"bytes"
 
+	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
 	"github.com/kabili207/meshcore-go/device/router"
 )
@@ -26,6 +27,55 @@ type Settings struct {
 	AutoaddMaxHops   uint8               `json:"autoadd_max_hops"`
 	DefaultScopeName string              `json:"default_scope_name"`
 	DefaultScopeKey  router.TransportKey `json:"default_scope_key"`
+
+	PathHashMode      uint8 `json:"path_hash_mode"`
+	MultiAcks         uint8 `json:"multi_acks"`
+	ManualAddContacts uint8 `json:"manual_add_contacts"`
+	TelemetryModes    uint8 `json:"telemetry_modes"` // env<<4 | loc<<2 | base
+}
+
+// AutoAddPolicy is the auto-add behavior the settings describe, in the same
+// shape as node.AutoAddPolicy, so node.AutoAddPolicy(s.AutoAddPolicy())
+// converts it.
+type AutoAddPolicy struct {
+	Manual            bool
+	Types             []uint8
+	MaxHops           int
+	OverwriteWhenFull bool
+}
+
+// autoadd_config bits (firmware MyMesh.cpp AUTO_ADD_*).
+const (
+	autoAddOverwriteOldest = 1 << 0
+	autoAddChat            = 1 << 1
+	autoAddRepeater        = 1 << 2
+	autoAddRoom            = 1 << 3
+	autoAddSensor          = 1 << 4
+)
+
+// AutoAddPolicy decodes ManualAddContacts, AutoaddConfig and AutoaddMaxHops
+// as firmware's isAutoAddEnabled, shouldAutoAddContactType,
+// shouldOverwriteWhenFull and getAutoAddMaxHops do.
+func (s Settings) AutoAddPolicy() AutoAddPolicy {
+	p := AutoAddPolicy{
+		Manual:            s.ManualAddContacts&1 != 0,
+		MaxHops:           int(s.AutoaddMaxHops),
+		OverwriteWhenFull: s.AutoaddConfig&autoAddOverwriteOldest != 0,
+	}
+	for _, t := range []struct {
+		bit      uint8
+		nodeType uint8
+	}{
+		{autoAddChat, codec.NodeTypeChat},
+		{autoAddRepeater, codec.NodeTypeRepeater},
+		{autoAddRoom, codec.NodeTypeRoom},
+		{autoAddSensor, codec.NodeTypeSensor},
+	} {
+		if s.AutoaddConfig&t.bit != 0 {
+			p.Types = append(p.Types, t.nodeType)
+		}
+	}
+	return p
 }
 
 // Channel is one slot of the group channel table. A cleared slot is saved too,
@@ -109,6 +159,11 @@ func (s *Server) settingsLocked() Settings {
 		AutoaddMaxHops:   s.autoaddMaxHops,
 		DefaultScopeName: s.defaultScopeName,
 		DefaultScopeKey:  s.defaultScopeKey,
+
+		PathHashMode:      s.pathHashMode,
+		MultiAcks:         s.multiAcks,
+		ManualAddContacts: s.manualAdd,
+		TelemetryModes:    s.telemetryModes,
 	}
 }
 
@@ -121,6 +176,20 @@ func (s *Server) applySettingsLocked(v *Settings) {
 	s.tzOffset = v.TZOffset
 	s.autoaddConfig, s.autoaddMaxHops = v.AutoaddConfig, v.AutoaddMaxHops
 	s.defaultScopeName, s.defaultScopeKey = v.DefaultScopeName, v.DefaultScopeKey
+	s.pathHashMode, s.multiAcks = v.PathHashMode, v.MultiAcks
+	s.manualAdd, s.telemetryModes = v.ManualAddContacts, v.TelemetryModes
+}
+
+// settingsChangedLocked saves the settings and hands them to the node.
+func (s *Server) settingsChangedLocked() {
+	s.saveSettingsLocked()
+	s.applySettingsToNodeLocked()
+}
+
+func (s *Server) applySettingsToNodeLocked() {
+	if s.applySettings != nil {
+		s.applySettings(s.settingsLocked())
+	}
 }
 
 func (s *Server) saveSettingsLocked() {

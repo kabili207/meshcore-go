@@ -1,6 +1,7 @@
 package contact
 
 import (
+	"errors"
 	"math"
 
 	"github.com/kabili207/meshcore-go/core"
@@ -23,6 +24,16 @@ type AdvertResult struct {
 
 	// RejectReason is a human-readable explanation when Rejected is true.
 	RejectReason string
+
+	// NotStored is true when the advert came from a new node that was not
+	// added: auto-add declined it, or the store is full. Contact then holds a
+	// temporary ContactInfo built from the advert, which firmware still reports
+	// to the app so the user can add the node by hand.
+	NotStored bool
+
+	// ContactsFull is true when the new node was not added because the store
+	// is full.
+	ContactsFull bool
 }
 
 // AdvertOptions provides optional parameters for ProcessAdvert.
@@ -114,6 +125,7 @@ func ProcessAdvert(
 			Contact:      temp,
 			Rejected:     true,
 			RejectReason: "beyond max auto-add hops",
+			NotStored:    true,
 		}
 	}
 
@@ -124,6 +136,7 @@ func ProcessAdvert(
 			Contact:      temp,
 			Rejected:     true,
 			RejectReason: "auto-add disabled",
+			NotStored:    true,
 		}
 	}
 
@@ -137,9 +150,15 @@ func ProcessAdvert(
 		}
 		stored, err := store.AddContact(newContact)
 		if err != nil {
+			if replaced != nil {
+				_, _ = store.AddContact(replaced) // its anon slot was just freed
+			}
 			return AdvertResult{
+				Contact:      populateContactFromAdvert(advert, nowTimestamp),
 				Rejected:     true,
 				RejectReason: "contacts full",
+				NotStored:    true,
+				ContactsFull: errors.Is(err, ErrContactsFull),
 			}
 		}
 		return AdvertResult{

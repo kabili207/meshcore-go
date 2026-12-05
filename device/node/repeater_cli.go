@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/device/acl"
+	"github.com/kabili207/meshcore-go/device/advert"
 	"github.com/kabili207/meshcore-go/device/cli"
 	"github.com/kabili207/meshcore-go/device/event"
 	"github.com/kabili207/meshcore-go/device/router"
@@ -163,6 +165,24 @@ func (n *RepeaterNode) buildCLI() *cli.Dispatcher {
 			return nil
 		},
 	})
+	d.Key("radio", cli.ConfigKey{
+		Get: func() string {
+			p := r.Radio()
+			return fmt.Sprintf("%s,%s,%d,%d", cli.Ftoa(float32(p.FrequencyMHz)), cli.Ftoa3(float32(p.BandwidthKHz)), p.SpreadingFactor, p.CodingRate)
+		},
+		Set: func(v string) error {
+			freq, bw, sf, cr, ok := cli.ParseRadio(v)
+			if !ok {
+				return errors.New("invalid radio params")
+			}
+			r.SetRadio(router.RadioParams{FrequencyMHz: freq, BandwidthKHz: bw, SpreadingFactor: sf, CodingRate: cr})
+			return nil
+		},
+	})
+	d.Key("freq", cli.ConfigKey{Get: func() string { return cli.Ftoa(float32(r.Radio().FrequencyMHz)) }})
+	af, dutyCycle := cli.AirtimeKeys(r.GetAirtimeFactor, r.SetAirtimeFactor)
+	d.Key("af", af)
+	d.Key("dutycycle", dutyCycle)
 	d.Key("txdelay", delayFactorKey(r.GetTxDelayFactor, r.SetTxDelayFactor))
 	d.Key("direct.txdelay", delayFactorKey(r.GetDirectTxDelayFactor, r.SetDirectTxDelayFactor))
 	d.Key("owner.info", cli.ConfigKey{
@@ -192,8 +212,11 @@ func (n *RepeaterNode) buildCLI() *cli.Dispatcher {
 	})
 	d.Command("time", func(args []string) string { return cli.SetClock(n.cfg.OnSetClock, args) })
 	d.Command("reboot", func([]string) string { return cli.Reboot(n.cfg.OnReboot) })
-	d.Command("advert", func([]string) string { n.advertSched.SendNow(true); return "OK" })
-	d.Command("advert.zerohop", func([]string) string { n.advertSched.SendNow(false); return "OK" })
+	d.Command("advert", func([]string) string { n.advertSched.SendAfter(true, advert.CLIAdvertDelay); return "OK" })
+	d.Command("advert.zerohop", func([]string) string {
+		n.advertSched.SendAfter(false, advert.CLIAdvertDelay)
+		return "OK"
+	})
 	d.Command("neighbors", func([]string) string { return n.cliNeighbors() })
 	d.Command("neighbor.remove", func(args []string) string { return n.cliNeighborRemove(args) })
 	d.Command("discover.neighbors", func([]string) string { n.SendNodeDiscover(); return "OK" })
@@ -274,32 +297,39 @@ func (n *RepeaterNode) cliNeighborRemove(args []string) string {
 
 // cliSetPerm sets a client's permissions by public-key prefix.
 func (n *RepeaterNode) cliSetPerm(args []string) string {
-	if len(args) < 2 {
-		return "Error: usage: setperm <pubkey-hex> <permissions>"
-	}
-	perm, err := strconv.ParseUint(args[1], 10, 8)
-	if err != nil {
-		return "Error: bad permissions value"
-	}
-	prefix, err := hex.DecodeString(args[0])
-	if err != nil || len(prefix) == 0 {
-		return "ERR: bad pubkey"
+	key, perm, errMsg := acl.ParseSetPerm(args)
+	if errMsg != "" {
+		return errMsg
 	}
 
+	// Firmware ClientACL::applyPermissions: the guest role deletes the client
+	// (a key prefix will do), any other role adds or updates it (full key only).
 	var matched *acl.Client
 	n.acl.ForEach(func(c *acl.Client) bool {
-		if len(prefix) <= len(c.ID) && matchesPrefix(c.ID[:], prefix) {
+		if matchesPrefix(c.ID[:], key) {
 			matched = c
 			return false
 		}
 		return true
 	})
-	if matched == nil {
-		return "ERR: client not found"
+	if perm&codec.PermACLRoleMask == codec.PermACLGuest {
+		if matched == nil {
+			return "Err - invalid params"
+		}
+		_ = n.acl.RemoveClient(matched.ID)
+		return "OK"
 	}
-	matched.Permissions = uint8(perm)
-	// Persist the permission change (UpdateClient mirrors to the backend).
-	_ = n.acl.UpdateClient(matched)
+	if len(key) < len(core.MeshCoreID{}) {
+		return "Err - invalid params"
+	}
+	if matched != nil {
+		matched.Permissions = perm
+		_ = n.acl.UpdateClient(matched)
+		return "OK"
+	}
+	if _, err := n.acl.AddClient(&acl.Client{ID: core.MeshCoreID(key), Permissions: perm, OutPathLen: acl.PathUnknown}); err != nil {
+		return "Err - invalid params"
+	}
 	return "OK"
 }
 

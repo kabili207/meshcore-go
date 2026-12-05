@@ -17,7 +17,7 @@ behind the implementation; when in doubt, trust the code and fix this file.
 Two structural facts shape everything:
 
 1. The Go node is **transport-attached** (MQTT / serial / UDP), not a LoRa radio
-   driver. Radio tuning, TX power, CAD, GPS, display/UI, and sleep have no target in
+   driver. Radio tuning, TX power, GPS, display/UI, and sleep have no target in
    Go. These are **N/A by design**, not gaps.
 2. The firmware companion is a **phone bridge**: it exposes a serial/BLE frame
    protocol, and the real chat client is a phone app. Go implements **both** sides —
@@ -29,7 +29,7 @@ Two structural facts shape everything:
 | Role | Firmware | Go | Overall parity |
 |---|---|---|---|
 | Companion / chat | `companion_radio` | `device/node/companion.go` + `device/companion` | Strong, both mesh and frame protocol |
-| Repeater | `simple_repeater` | `device/node/repeater.go` | Strong; relay delays, no airtime budget/CSMA |
+| Repeater | `simple_repeater` | `device/node/repeater.go` | Strong; relay delays and airtime budget |
 | Room server | `simple_room_server` | `device/room/*` | Strong |
 | Sensor | `simple_sensor` | none | Wire format + telemetry only |
 | KISS modem | `kiss_modem` | none | Not started |
@@ -57,8 +57,15 @@ firmware:
 - **Replies:** responses wait 300ms, CLI replies 600ms (300ms on the room server),
   text ACKs 200ms.
 
-The airtime budget, CAD and the SNR-weighted receive delay are not implemented
-(see [TODO.md](TODO.md)), so a Go node fronting real RF has no duty-cycle limit.
+- **Airtime budget:** queued sends are held to a duty cycle of 1/(1+`af`) over an
+  hour, charged with each packet's estimated airtime (`Router.SetAirtimeFactor`).
+  The repeater and companion default to firmware's `af` 1.0 (50%); the router
+  alone has no limit. The `af` and `dutycycle` CLI keys set it.
+- **Channel sensing:** a transport implementing `transport.ChannelSensor` holds
+  sends while its channel is busy, rechecking every 200ms and giving up after 4s,
+  as firmware's CAD does. None of the bundled transports can sense yet.
+
+The SNR-weighted receive delay is not implemented (see [TODO.md](TODO.md)).
 
 **Reply scoping** matches firmware: a flooded reply mirrors the request's transport
 scope, falls back to `Config.DefaultReplyScope`, and only goes un-scoped when the
@@ -76,8 +83,9 @@ defaults 64/64/8) are a parity match as of v1.17, which added the same three tie
 roles) maps to a shared `device/cli` dispatcher that the room and repeater both mount.
 The config/admin subset is implemented on both (get/set keys, `get acl`, `setperm`,
 `clock`, `time`/`reboot` via opt-in callbacks, `region`, `stats-*`, flood caps,
-`owner.info`, `advert.interval`, `multi.acks`); the repeater adds `advert`,
-`advert.zerohop`, `neighbors`, `neighbor.remove`, and `discover.neighbors`. The
+`owner.info`, `advert.interval`, `multi.acks`, `advert`, `advert.zerohop`, and
+`get`/`set radio`); the repeater adds `neighbors`, `neighbor.remove`, and
+`discover.neighbors`. The
 remaining firmware commands are hardware/radio (gps, sensor, log, ota, tempradio,
 bridge.*, pwrmgt.*, radio tuning) and stay N/A. `stats-radio` returns `unsupported` in
 both roles.
@@ -109,15 +117,18 @@ A phone app can connect to a Go node today. `ListenAndServe` runs a TCP listener
 `'>'`/`'<'` + uint16-LE-length format the firmware uses on USB serial and, as of
 v1.17, on Ethernet — so the same client code works against either.
 
-**Implemented:** 41 of the 59 `CMD_*` codes are dispatched, with an offline message
-queue drained by `CMD_SYNC_NEXT_MESSAGE` and unsolicited pushes to connected
-sessions. Unknown opcodes return `ERR_CODE_UNSUPPORTED_CMD`. This includes the v1.18
+**Implemented:** 56 of the 59 `CMD_*` codes are dispatched (all but the three
+hardware commands), with an offline message queue drained by
+`CMD_SYNC_NEXT_MESSAGE` and unsolicited pushes to connected sessions. Unknown opcodes return `ERR_CODE_UNSUPPORTED_CMD`. This includes the v1.18
 companion CLI (`CMD_RUN_CLI_COMMAND`), `CMD_SEND_BINARY_REQ` and `CMD_SEND_ANON_REQ`,
 with replies and unmatched responses forwarded as `PUSH_CODE_BINARY_RESPONSE`, and
 login failures pushed as `PUSH_CODE_LOGIN_FAIL`.
 
-`CMD_SET_OTHER_PARAMS` is only partly handled, and 14 of the undispatched codes
-are real gaps. Both are listed in [TODO.md](TODO.md).
+Sends go through the chat layer when the optional callbacks are set: DMs report
+the real ACK hash and timeout, channel messages carry the node name, and the
+app's path hash mode, multi-ACK, auto-add and radio settings reach the node.
+
+The remaining gaps are listed in [TODO.md](TODO.md).
 
 **N/A by design:** BLE transport itself (Go speaks the framing, not GATT), radio/tx/
 tuning/BLE-pin/GPS/buzzer prefs.
@@ -239,5 +250,5 @@ where it was decided.
   rate limiting, discovery, and opt-in persistence.
 - Room server: functionally close to firmware, on a single dispatch path.
 - Sensor and KISS modem: not started.
-- Systemic: no airtime budget, duty-cycle limit or CSMA, which would matter if a
-  LoRa radio transport were ever added.
+- Systemic: the SNR-weighted receive delay is missing, which would only matter if
+  a LoRa radio transport were ever added.

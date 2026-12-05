@@ -11,57 +11,19 @@ firmware release was analyzed, see [UPGRADE_1.17.md](UPGRADE_1.17.md) and
 
 ## Companion frame protocol
 
-Partly handled:
-
-- **`CMD_SET_OTHER_PARAMS`** keeps only the advert location policy. Manual
-  contact adds, telemetry modes and multi-acks are dropped, and `SELF_INFO`
-  reports them as zero.
-
-Not handled at all (`ERR_CODE_UNSUPPORTED_CMD`), roughly by priority:
-
-- **`CMD_SEND_CHANNEL_DATA`, `CMD_SEND_CONTROL_DATA`, `CMD_SEND_PATH_DISCOVERY_REQ`.**
-  `BaseNode` can already send all three. For channel data, use firmware v1.18's
-  limit, `codec.MaxGroupDataLength` (165), and reply `ERR_CODE_ILLEGAL_ARG` past it.
-- **`CMD_SET_PATH_HASH_MODE`.** The router supports it.
-- **`CMD_LOGOUT`, `CMD_HAS_CONNECTION`.**
-- **`CMD_SIGN_START` / `CMD_SIGN_DATA` / `CMD_SIGN_FINISH`.**
-- **`CMD_SEND_RAW_DATA`, `CMD_SEND_RAW_PACKET`.** Since v1.18, raw data's byte 1 is
-  an encoded path length (hash size in the top 2 bits, hop count in the low 6),
-  validated like any path.
-- **`CMD_SET_CUSTOM_VAR`.** The getter exists.
-- **`CMD_EXPORT_PRIVATE_KEY` / `CMD_IMPORT_PRIVATE_KEY`.** Needs a deliberate
-  decision first, since it moves private keys over the wire.
-
-Hardware commands (`CMD_REBOOT`, `CMD_FACTORY_RESET`, `CMD_SET_DEVICE_PIN`,
-`CMD_GET_ALLOWED_REPEAT_FREQ`) stay unsupported on purpose.
-
-Other:
-
-- **The offline message queue is unbounded.** Firmware keeps 16. A companion that
-  no app ever connects to stores every DM and channel message it hears.
-
-## Repeater and room server
-
-- **The room server has no on-demand `advert` CLI command.** The repeater has one,
-  and the room already has an advert scheduler.
-- **`setperm` can't add a new client by public key** in either role. It only
-  changes existing clients and otherwise answers `ERR: client not found`.
-- **The room server's `get radio` returns the radio model.** Firmware returns
-  `freq,bw,sf,cr`.
-- **Both send a flood advert on boot.** Firmware sends a zero-hop one
-  (`advertSched.SendNow(true)` in `device/node/repeater.go` and `room.go`).
+Hardware commands (`CMD_REBOOT`, `CMD_FACTORY_RESET`, `CMD_SET_DEVICE_PIN`) stay
+unsupported on purpose.
 
 ## Timing
 
 Relay and reply delays match firmware. Still missing:
 
-- **Airtime budget.** Firmware defers transmits to stay near a 50% duty cycle over a
-  1-hour window.
-- **Channel sensing (CAD)** before transmitting.
 - **SNR-weighted receive delay.** Firmware ships it turned off, and our transports
-  carry no SNR, so this is the lowest priority.
-
-These only matter once a Go node fronts real RF, directly or through a bridge.
+  carry no SNR, so this is the lowest priority. It only matters once a Go node
+  fronts real RF, directly or through a bridge.
+- **No bundled transport implements `transport.ChannelSensor`**, so channel
+  sensing never holds a send yet. A serial transport to a radio that reports
+  activity would be the first candidate.
 
 ## Roles not started
 
@@ -73,14 +35,16 @@ These only matter once a Go node fronts real RF, directly or through a bridge.
   The `feat/kiss-modem` branch is the other side of that link: a KISS *transport*
   so a Go node can drive such a modem.
 
-## Observer
-
-- **Move the observer publisher into meshcore-go.** It lives in
-  meshcore-room-server, which already sends the format in
-  [OBSERVER_MQTT.md](OBSERVER_MQTT.md). Moving it lets mesh-bridge and other apps
-  share it.
-
 ## To verify
+
+- **Battery voltage in companion self telemetry.** It is encoded as CayenneLPP
+  type 116, 2 bytes big-endian in 0.01 V units (`selfTelemetry` in
+  `device/companion`), written from the library's documented format, not
+  checked against its source.
+- **The companion against the official app.** Check that the path hash setting
+  sticks, channel sends show the node name, a room server post shows the right
+  author, a DM retry doesn't duplicate, and the manual-add toggle survives a
+  reconnect.
 
 - **Direct routing over RF bridges.** An old report found direct sends failing
   where floods worked, including on 1-hop paths
@@ -93,6 +57,13 @@ These only matter once a Go node fronts real RF, directly or through a bridge.
 
 Found while working here, but the fixes belong to other projects:
 
+- **mesh-bridge**, after the next meshcore-go release: drop `mcSendMu` and the
+  `SetSendScope`/`ClearSendScope` calls in `sendToMeshCore`, and pass each
+  mapping's `regionKey` per send through `BaseNode.SendGroupText`.
+
+- **meshcore-room-server** still has its own `observer/` package. Switch it to
+  `device/observer` (`RoomName` becomes `Name`, set `Model`, and adapt `Stats`)
+  and delete the copy.
 - **mesh-mqtt-server** only lets non-observer clients read `packets` and `status`
   (`pkg/hooks/meshcore_observer.go`), so tools can't subscribe to `raw` or
   `neighbors`.

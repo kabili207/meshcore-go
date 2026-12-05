@@ -82,3 +82,27 @@ func TestProcessAdvert_TransientNotAutoAddedStaysTransient(t *testing.T) {
 		t.Errorf("transient entry = %+v, want it left in place and transient", c)
 	}
 }
+
+// When the main pool is full, a transient's advert can't be stored, and the
+// transient entry, with the route replies use, must stay.
+func TestProcessAdvert_TransientKeptWhenFull(t *testing.T) {
+	m := NewManager(generateTestKeyPair(t).PrivateKey, ManagerConfig{MaxContacts: 1, MaxAnonContacts: 1})
+	ProcessAdvert(m, makeSignedAdvert(t, generateTestKeyPair(t), "A", codec.NodeTypeChat, 1000), 5000, true)
+
+	anonKP := generateTestKeyPair(t)
+	var anonID core.MeshCoreID
+	copy(anonID[:], anonKP.PublicKey)
+	path := []byte{0x31, 0x32}
+	if _, err := m.AddContact(&ContactInfo{ID: anonID, Type: codec.NodeTypeNone, OutPathLen: 2, OutPath: path, LastMod: 6000}); err != nil {
+		t.Fatal(err)
+	}
+
+	result := ProcessAdvert(m, makeSignedAdvert(t, anonKP, "Was Anon", codec.NodeTypeChat, 1000), 7000, true)
+	if !result.Rejected || !result.ContactsFull {
+		t.Fatalf("result = %+v, want rejected as contacts full", result)
+	}
+	c := m.GetByPubKey(anonID)
+	if c == nil || !c.IsTransient() || c.OutPathLen != 2 || !bytes.Equal(c.OutPath, path) {
+		t.Errorf("transient entry = %+v, want it kept with path %x", c, path)
+	}
+}

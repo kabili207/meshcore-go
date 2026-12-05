@@ -552,6 +552,22 @@ func TestHandlePacket_MonitorFiresBeforeDedup(t *testing.T) {
 	}
 }
 
+// Firmware logs a MULTIPART reception as received (logRx), not the ACK inside it.
+func TestHandlePacket_MonitorSeesMultipart(t *testing.T) {
+	r := New(Config{SelfID: selfID(0xAA)})
+	var seen []uint8
+	r.SetPacketMonitor(func(pkt *codec.Packet, src transport.PacketSource) {
+		if src != transport.PacketSourceLocal {
+			seen = append(seen, pkt.PayloadType())
+		}
+	})
+	mp := codec.BuildMultipartPayload(1, codec.PayloadTypeAck, codec.BuildAckPayload(0x0A0B0C0D))
+	r.HandlePacket(makeFloodPacket(codec.PayloadTypeMultipart, mp), transport.PacketSourceSerial)
+	if len(seen) != 1 || seen[0] != codec.PayloadTypeMultipart {
+		t.Errorf("monitor saw payload types %v, want just MULTIPART", seen)
+	}
+}
+
 // --- Version Gate ---
 
 func TestHandlePacket_UnsupportedVersion(t *testing.T) {
@@ -1047,5 +1063,32 @@ func TestAddTransport_SetsHandler(t *testing.T) {
 
 	if !appCalled {
 		t.Error("app handler should be called when transport delivers a packet")
+	}
+}
+
+// A per-send key wins over the router's send scope, and a zero key sends
+// un-scoped even when the router has one.
+func TestSendFloodAsRelayWithKey(t *testing.T) {
+	mt := newMockTransport()
+	r := New(Config{SelfID: selfID(0xAA)})
+	r.AddTransport(mt, transport.PacketSourceMQTT)
+	r.SetSendScope(TransportKeyFromRegion("#us"))
+
+	eu := TransportKeyFromRegion("#eu")
+	r.SendFloodAsRelayWithKey(makeFloodPacket(codec.PayloadTypeGrpTxt, []byte{0x01, 0x02, 0x03}), eu)
+	sent := mt.lastSent()
+	if sent.RouteType() != codec.RouteTypeTransportFlood {
+		t.Fatalf("route type = %d, want RouteTypeTransportFlood", sent.RouteType())
+	}
+	if got, want := sent.TransportCodes[0], eu.CalcTransportCode(sent); got != want {
+		t.Errorf("transport_codes[0] = %d, want %d (the per-send key)", got, want)
+	}
+	if sent.HopCount() != 1 || len(sent.Path) != 1 || sent.Path[0] != 0xAA {
+		t.Errorf("hop count %d path %x, want 1 [aa]", sent.HopCount(), sent.Path)
+	}
+
+	r.SendFloodAsRelayWithKey(makeFloodPacket(codec.PayloadTypeGrpTxt, []byte{0x04, 0x05, 0x06}), [16]byte{})
+	if got := mt.lastSent().RouteType(); got != codec.RouteTypeFlood {
+		t.Errorf("zero key: route type = %d, want RouteTypeFlood", got)
 	}
 }

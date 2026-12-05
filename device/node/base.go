@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kabili207/meshcore-go/core"
@@ -113,12 +114,14 @@ type BaseNode struct {
 	// Configuration
 	autoACK            bool
 	autoUpdateContacts bool
+	autoAdd            atomic.Pointer[AutoAddPolicy] // nil adds every new node
 
-	// reciprocatePath decides whether a flooded PATH gets a reciprocal PATH. Nil
-	// means never, as on firmware repeaters and room servers.
-	reciprocatePath func(*codec.PathContent) bool
+	// reciprocatePath decides whether a flooded PATH gets a reciprocal PATH,
+	// and whether the node consumed the PATH's bundled content. Nil means
+	// never reciprocate, as on firmware repeaters and room servers.
+	reciprocatePath func(pkt *codec.Packet, src transport.PacketSource, from *contact.ContactInfo, content *codec.PathContent) (reciprocate, consumed bool)
 
-	extraAckTransmits int
+	extraAckTransmits atomic.Int32
 
 	// Transports registered at construction time.
 	transports []TransportOption
@@ -189,11 +192,10 @@ func NewBase(cfg BaseConfig) (*BaseNode, error) {
 		transports:         cfg.Transports,
 		autoACK:            autoACK,
 		autoUpdateContacts: autoUpdate,
-		extraAckTransmits:  cfg.ExtraAckTransmits,
 		log:                logger.WithGroup("node"),
 	}
 	if cfg.ExtraAckTransmits > 0 {
-		r.SetExtraAckTransmits(cfg.ExtraAckTransmits) // forwarded ACKs use it too
+		b.SetExtraAckTransmits(cfg.ExtraAckTransmits)
 	}
 
 	// Register event handlers from config
@@ -377,7 +379,7 @@ func (b *BaseNode) SendACKPayload(to core.MeshCoreID, payload []byte) {
 // GetExtraAckTransmits returns the number of redundant multipart ACK copies
 // sent per ACK (firmware's multi_acks setting).
 func (b *BaseNode) GetExtraAckTransmits() int {
-	return b.extraAckTransmits
+	return int(b.extraAckTransmits.Load())
 }
 
 // SetExtraAckTransmits sets the number of redundant multipart ACK copies sent
@@ -386,7 +388,7 @@ func (b *BaseNode) SetExtraAckTransmits(n int) {
 	if n < 0 {
 		n = 0
 	}
-	b.extraAckTransmits = n
+	b.extraAckTransmits.Store(int32(n))
 	b.Router.SetExtraAckTransmits(n) // forwarded ACKs use the same setting
 }
 
@@ -401,8 +403,9 @@ func (b *BaseNode) sendTextAck(ct *contact.ContactInfo, ackPayload []byte) {
 		return
 	}
 	d := router.TxtAckDelay
-	for i := 0; i < b.extraAckTransmits; i++ {
-		remaining := uint8(b.extraAckTransmits - i)
+	extra := int(b.extraAckTransmits.Load())
+	for i := 0; i < extra; i++ {
+		remaining := uint8(extra - i)
 		mp := codec.BuildMultipartPayload(remaining, codec.PayloadTypeAck, ackPayload)
 		pkt := codec.NewPacket(codec.PayloadTypeMultipart, codec.RouteTypeDirect, mp)
 		b.Router.SendDirectPath(pkt, ct.OutPathLen, ct.OutPath, d)
