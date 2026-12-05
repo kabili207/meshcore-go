@@ -321,7 +321,12 @@ func (b *BaseNode) handlePath(pkt *codec.Packet, src transport.PacketSource) {
 
 	// Update contact's direct routing path from PATH content
 	nowTS := b.clock.GetCurrentTime()
-	contact.ProcessPath(b.contacts, ct.ID, pathContent, nowTS)
+	if updated, _, _, err := contact.ProcessPath(b.contacts, ct.ID, pathContent, nowTS); err == nil {
+		b.emitEvent(&event.ContactPathUpdated{
+			Event:   b.baseEvent(pkt, src, ct.ID),
+			Contact: updated,
+		})
+	}
 
 	if pkt.IsFlood() && b.reciprocatePath != nil && b.reciprocatePath(pathContent) {
 		if err := b.sendReciprocalPath(pkt, secret, ct.ID, pathContent.PathLen, pathContent.Path, reciprocalPathDelay); err != nil {
