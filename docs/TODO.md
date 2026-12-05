@@ -17,6 +17,16 @@ Partly handled:
   returns `ERR_CODE_UNSUPPORTED_CMD`.
 - **`CMD_LOGOUT` and `CMD_HAS_CONNECTION`** answer `OK` and `NOT_FOUND` without
   looking at the node's keep-alive connections (`CompanionNode.IsConnected`).
+- **The telemetry modes from `CMD_SET_OTHER_PARAMS` are saved but unused.** The
+  companion never answers a `GET_TELEMETRY_DATA` request from another node: it
+  arrives as `event.RequestReceived`, and neither `device/companion` nor
+  `examples/companion` handles it. Firmware's `onContactRequest` answers with at
+  least the battery voltage, gated per category (base, location, environment)
+  by the telemetry modes and the contact's permission flags.
+- **`PUSH_CODE_SEND_CONFIRMED` only reaches the session that sent the message.**
+  If the app reconnects before the ACK arrives, which is common over TCP, the
+  confirmation is lost and the app retries. Firmware keeps an expected-ACK
+  table and pushes to whichever app is connected.
 
 Not handled at all (`ERR_CODE_UNSUPPORTED_CMD`), roughly by priority:
 
@@ -33,6 +43,14 @@ Not handled at all (`ERR_CODE_UNSUPPORTED_CMD`), roughly by priority:
 
 Hardware commands (`CMD_REBOOT`, `CMD_FACTORY_RESET`, `CMD_SET_DEVICE_PIN`) stay
 unsupported on purpose.
+
+## Chat engine
+
+- **When the contact store is full, a known node's learned route is lost.**
+  `ProcessAdvert` (`device/contact/helpers.go`) removes the transient entry
+  before `AddContact`, so if the add fails the transient and its path are both
+  gone. The comment there promises the entry is left untouched. Only companions
+  hit this, since repeaters and room servers don't auto-add.
 
 ## Repeater and room server
 
@@ -76,6 +94,15 @@ These only matter once a Go node fronts real RF, directly or through a bridge.
 
 ## To verify
 
+- **Battery voltage in companion self telemetry.** It is encoded as CayenneLPP
+  type 116, 2 bytes big-endian in 0.01 V units (`selfTelemetry` in
+  `device/companion`), written from the library's documented format, not
+  checked against its source.
+- **The companion against the official app.** Check that the path hash setting
+  sticks, channel sends show the node name, a room server post shows the right
+  author, a DM retry doesn't duplicate, and the manual-add toggle survives a
+  reconnect.
+
 - **Direct routing over RF bridges.** An old report found direct sends failing
   where floods worked, including on 1-hop paths
   ([archive/COMPANION_NODE_GAPS.md](archive/COMPANION_NODE_GAPS.md), item 6).
@@ -86,6 +113,10 @@ These only matter once a Go node fronts real RF, directly or through a bridge.
 ## Elsewhere
 
 Found while working here, but the fixes belong to other projects:
+
+- **mesh-bridge**, after the next meshcore-go release: drop `mcSendMu` and the
+  `SetSendScope`/`ClearSendScope` calls in `sendToMeshCore`, and pass each
+  mapping's `regionKey` per send through `BaseNode.SendGroupText`.
 
 - **mesh-mqtt-server** only lets non-observer clients read `packets` and `status`
   (`pkg/hooks/meshcore_observer.go`), so tools can't subscribe to `raw` or

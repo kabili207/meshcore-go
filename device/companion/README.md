@@ -151,7 +151,7 @@ go srv.ListenAndServe(ctx, "127.0.0.1:5000")
 
 `Identity` supplies everything the node doesn't model itself: radio params
 (reported in `SELF_INFO`), firmware strings, GPS, battery, and storage. Sensible
-defaults are filled in (firmware version code 13 / "v1.16.0", 4200 mV battery,
+defaults are filled in (firmware version code 14 / "v1.18.0", 4200 mV battery,
 Public channel present). Leave the send callbacks and `Events` nil to run a
 read-only server, in which case the corresponding commands return an error.
 `SendDM` and `SendChannel` are older, simpler forms of `SendMessage` and
