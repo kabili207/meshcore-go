@@ -1049,3 +1049,30 @@ func TestAddTransport_SetsHandler(t *testing.T) {
 		t.Error("app handler should be called when transport delivers a packet")
 	}
 }
+
+// A per-send key wins over the router's send scope, and a zero key sends
+// un-scoped even when the router has one.
+func TestSendFloodAsRelayWithKey(t *testing.T) {
+	mt := newMockTransport()
+	r := New(Config{SelfID: selfID(0xAA)})
+	r.AddTransport(mt, transport.PacketSourceMQTT)
+	r.SetSendScope(TransportKeyFromRegion("#us"))
+
+	eu := TransportKeyFromRegion("#eu")
+	r.SendFloodAsRelayWithKey(makeFloodPacket(codec.PayloadTypeGrpTxt, []byte{0x01, 0x02, 0x03}), eu)
+	sent := mt.lastSent()
+	if sent.RouteType() != codec.RouteTypeTransportFlood {
+		t.Fatalf("route type = %d, want RouteTypeTransportFlood", sent.RouteType())
+	}
+	if got, want := sent.TransportCodes[0], eu.CalcTransportCode(sent); got != want {
+		t.Errorf("transport_codes[0] = %d, want %d (the per-send key)", got, want)
+	}
+	if sent.HopCount() != 1 || len(sent.Path) != 1 || sent.Path[0] != 0xAA {
+		t.Errorf("hop count %d path %x, want 1 [aa]", sent.HopCount(), sent.Path)
+	}
+
+	r.SendFloodAsRelayWithKey(makeFloodPacket(codec.PayloadTypeGrpTxt, []byte{0x04, 0x05, 0x06}), [16]byte{})
+	if got := mt.lastSent().RouteType(); got != codec.RouteTypeFlood {
+		t.Errorf("zero key: route type = %d, want RouteTypeFlood", got)
+	}
+}

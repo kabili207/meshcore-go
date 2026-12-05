@@ -1062,7 +1062,18 @@ func (r *Router) sendFloodWithScope(pkt *codec.Packet, scope TransportKey, prior
 // pass through this node, so presenting it as a one-hop relay reflects reality
 // better than a zero-hop origin (which implies an endpoint device authored it).
 func (r *Router) SendFloodAsRelay(pkt *codec.Packet) {
-	scope := r.SendScope()
+	r.sendFloodAsRelay(pkt, r.SendScope())
+}
+
+// SendFloodAsRelayWithKey is SendFloodAsRelay scoped to key instead of the
+// router's send scope. A zero key sends un-scoped. Callers that scope each
+// packet differently (a bridge with per-channel regions) use it rather than
+// changing the router-wide scope around every send.
+func (r *Router) SendFloodAsRelayWithKey(pkt *codec.Packet, key [16]byte) {
+	r.sendFloodAsRelay(pkt, TransportKey(key))
+}
+
+func (r *Router) sendFloodAsRelay(pkt *codec.Packet, scope TransportKey) {
 	scoped := !scope.IsNull()
 
 	routeType := uint8(codec.RouteTypeFlood)

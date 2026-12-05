@@ -10,6 +10,7 @@ import (
 	"github.com/kabili207/meshcore-go/core/crypto"
 	"github.com/kabili207/meshcore-go/device/ack"
 	"github.com/kabili207/meshcore-go/device/cli"
+	"github.com/kabili207/meshcore-go/device/router"
 )
 
 // SendOption configures optional behavior for SendText.
@@ -22,6 +23,7 @@ type sendOptions struct {
 	onTimeout  func()
 	maxChunks  int
 	chunkDelay time.Duration
+	scope      *router.TransportKey
 
 	// Set by SendCLIReply: hold the message in the send queue, and stamp it
 	// with cli.ReplyTimestamp against the command's timestamp.
@@ -57,6 +59,13 @@ func WithOnACK(fn func()) SendOption {
 // WithOnTimeout sets a callback invoked when the message times out.
 func WithOnTimeout(fn func()) SendOption {
 	return func(o *sendOptions) { o.onTimeout = fn }
+}
+
+// WithScope floods the message in the given region scope instead of the
+// router's send scope. A zero key sends un-scoped. Direct sends are never
+// scoped.
+func WithScope(key router.TransportKey) SendOption {
+	return func(o *sendOptions) { o.scope = &key }
 }
 
 // WithMaxChunks sets the maximum number of chunks for long messages.
@@ -144,6 +153,8 @@ func (n *CompanionNode) sendTextChunk(to core.MeshCoreID, message string, o send
 	ct := n.base.contacts.GetByPubKey(to)
 	if ct != nil && ct.HasDirectPath() {
 		n.base.Router.SendDirectPath(pkt, ct.OutPathLen, ct.OutPath, o.delay)
+	} else if o.scope != nil {
+		n.base.Router.SendFloodWithKeyDelayed(pkt, *o.scope, o.delay)
 	} else {
 		n.base.Router.SendFloodScopedDelayed(pkt, o.delay)
 	}
