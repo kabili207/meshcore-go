@@ -26,6 +26,21 @@ type PathReceived struct {
 	InnerData []byte
 }
 
+// PathDiscoveryResponse fires when a contact answers CompanionNode's
+// SendPathDiscoveryReq. OutPath is the route to the contact, and InPath the
+// route the answer took to reach us. Path lengths are wire path_len bytes.
+type PathDiscoveryResponse struct {
+	Event
+
+	// Tag matches the tag SendPathDiscoveryReq returned.
+	Tag uint32
+
+	OutPathLen uint8
+	OutPath    []byte
+	InPathLen  uint8
+	InPath     []byte
+}
+
 // TraceReceived fires when a TRACE packet completes its route and returns to
 // this node (the trace initiator). It carries the per-hop signal quality
 // collected along the traced path.

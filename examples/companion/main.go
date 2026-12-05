@@ -26,6 +26,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	sloghelper "github.com/kabili207/slog-helper"
 
@@ -232,6 +233,12 @@ func run() error {
 			return comp.SendTrace(tag, authCode, flags, path)
 		},
 		SetFloodScope: comp.SetSendScope,
+		SendControlData: func(_ context.Context, data []byte) error {
+			return comp.Base().SendControlData(data)
+		},
+		SendPathDiscovery: func(_ context.Context, to core.MeshCoreID) (uint32, time.Duration, error) {
+			return comp.SendPathDiscoveryReq(to)
+		},
 		HasConnection: comp.IsConnected,
 		Logout:        comp.Logout,
 		SendSelfAdvert: func(_ context.Context, appData *codec.AdvertAppData, flood bool, scope router.TransportKey) error {

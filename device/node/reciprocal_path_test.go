@@ -278,7 +278,9 @@ func TestOnlyCompanionsRetryReturnPath(t *testing.T) {
 func TestReturnPathRetryDelayed(t *testing.T) {
 	t.Parallel()
 	node, ct, peer := startedNode(t, []byte{0x33})
-	node.reciprocatePath = func(*codec.PathContent) bool { return true }
+	node.reciprocatePath = func(*codec.Packet, transport.PacketSource, *contact.ContactInfo, *codec.PathContent) (bool, bool) {
+		return true, false
+	}
 
 	start := time.Now()
 	node.processPacket(buildResponseFrom(t, node, peer, codec.RouteTypeFlood, []byte{0x11}), transport.PacketSourceMQTT)

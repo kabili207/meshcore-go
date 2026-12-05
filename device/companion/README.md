@@ -72,7 +72,11 @@ this package does not implement BLE.
   `SEND_TELEMETRY_REQ` → `TELEMETRY_RESPONSE` forwards a remote node's
   CayenneLPP telemetry (a self request replies immediately with the battery
   voltage), and `SEND_TRACE_PATH` → `TRACE_DATA` runs a traceroute along
-  a relay-hash path (per-hop SNRs).
+  a relay-hash path (per-hop SNRs). `SEND_PATH_DISCOVERY_REQ` →
+  `PATH_DISCOVERY_RESPONSE` floods a request to a contact and reports the
+  routes both ways.
+- **Control data**: `SEND_CONTROL_DATA` sends app control data zero-hop, and
+  zero-hop control data from neighbors is pushed as `CONTROL_DATA`.
 - **Packet log**: `MonitorPacket` sends every received packet as `LOG_RX_DATA`
   when passed to `Router.SetPacketMonitor`. Apps use it for relay routes and
   packet views. RSSI is reported as 0. A slow app misses frames rather than
@@ -88,15 +92,6 @@ this package does not implement BLE.
 
 Commands that are not implemented return `RESP_CODE_ERR / UNSUPPORTED_CMD`, which
 the app reads as an old-firmware feature gate and degrades gracefully.
-
-## Not yet wired
-
-Path discovery (`SEND_PATH_DISCOVERY_REQ` → `PATH_DISCOVERY_RESPONSE`). The node
-can send the request (`SendPathDiscovery`), but its result surfaces as a generic
-`PathReceived` event that does not map cleanly to the `PATH_DISCOVERY_RESPONSE`
-structure (pubkey prefix + out/in paths), so it is left unwired. Login failure is
-also not surfaced: meshcore-go reports a bad-password login as a timeout rather
-than a `LOGIN_FAIL` push.
 
 ## Wiring it
 

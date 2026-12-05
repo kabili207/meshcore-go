@@ -134,6 +134,17 @@ type Config struct {
 	// Without it, the command is unsupported.
 	SendChannelData func(ctx context.Context, channelKey []byte, dataType uint16, data []byte) error
 
+	// SendControlData, if set, sends CMD_SEND_CONTROL_DATA's payload zero-hop.
+	// BaseNode.SendControlData fits with a small adapter.
+	SendControlData func(ctx context.Context, data []byte) error
+
+	// SendPathDiscovery, if set, floods a path discovery request to a contact
+	// for CMD_SEND_PATH_DISCOVERY_REQ, returning its tag and how long to wait.
+	// The answer arrives as event.PathDiscoveryResponse, pushed as
+	// PATH_DISCOVERY_RESPONSE. CompanionNode.SendPathDiscoveryReq fits with a
+	// small adapter.
+	SendPathDiscovery func(ctx context.Context, to core.MeshCoreID) (tag uint32, estTimeout time.Duration, err error)
+
 	// HasConnection and Logout, if set, answer CMD_HAS_CONNECTION and
 	// CMD_LOGOUT from the node's keep-alive connections to servers it logged
 	// into. CompanionNode.IsConnected and CompanionNode.Logout fit. Without
@@ -274,6 +285,8 @@ type Server struct {
 	applySettings func(Settings)
 	sendChanData  func(ctx context.Context, channelKey []byte, dataType uint16, data []byte) error
 	hasConnection func(id core.MeshCoreID) bool
+	sendControl   func(ctx context.Context, data []byte) error
+	sendDiscovery func(ctx context.Context, to core.MeshCoreID) (uint32, time.Duration, error)
 	logout        func(id core.MeshCoreID)
 	sendLogin     func(ctx context.Context, to core.MeshCoreID, password string) error
 	sendStatus    func(ctx context.Context, to core.MeshCoreID) error
@@ -426,6 +439,8 @@ func NewServer(cfg Config) *Server {
 		applySettings: cfg.ApplySettings,
 		sendChanData:  cfg.SendChannelData,
 		hasConnection: cfg.HasConnection,
+		sendControl:   cfg.SendControlData,
+		sendDiscovery: cfg.SendPathDiscovery,
 		logout:        cfg.Logout,
 		sendLogin:     cfg.SendLogin,
 		sendStatus:    cfg.SendStatus,
@@ -772,6 +787,12 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 
 	case serial.CmdSendChannelData:
 		return s.sendChannelData(ss, payload)
+
+	case serial.CmdSendControlData:
+		return s.sendControlData(ss, payload)
+
+	case serial.CmdSendPathDiscoveryReq:
+		return s.sendPathDiscovery(ss, payload)
 
 	case serial.CmdExportPrivateKey:
 		return ss.send([]byte{serial.RespCodeDisabled})
@@ -1303,6 +1324,10 @@ func (s *Server) handleEvent(evt any) {
 		}
 	case *event.ContactsFull:
 		s.NotifyContactsFull()
+	case *event.PathDiscoveryResponse:
+		s.pushPathDiscovery(e)
+	case *event.PacketReceived:
+		s.pushControlData(e.RawPacket)
 	}
 }
 
@@ -1676,6 +1701,59 @@ func (s *Server) sendChannelData(ss *session, payload []byte) error {
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
 	return ss.send(serial.EncodeOK())
+}
+
+// sendControlData handles CMD_SEND_CONTROL_DATA: [cmd][data], where data's
+// first byte has the 0x80 flag.
+func (s *Server) sendControlData(ss *session, payload []byte) error {
+	if s.sendControl == nil || len(payload) < 2 || payload[1]&0x80 == 0 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	if err := s.sendControl(ss.ctx, payload[1:]); err != nil {
+		s.log.Warn("control data send failed", "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+	return ss.send(serial.EncodeOK())
+}
+
+// pushControlData pushes a zero-hop CONTROL packet carrying app data as
+// PUSH_CODE_CONTROL_DATA: [code][snr][rssi][path_len][payload] (firmware
+// Mesh::onRecvPacket and onControlDataRecv). Like firmware, it is not queued
+// for an app that isn't connected.
+func (s *Server) pushControlData(pkt *codec.Packet) {
+	if pkt == nil || pkt.PayloadType() != codec.PayloadTypeControl || pkt.IsFlood() ||
+		pkt.HopCount() != 0 || len(pkt.Payload) == 0 || pkt.Payload[0]&0x80 == 0 {
+		return
+	}
+	b := []byte{serial.PushCodeControlData, byte(pkt.SNR), 0, pkt.PathLen}
+	s.pushToSessions(append(b, pkt.Payload...))
+}
+
+// sendPathDiscovery handles CMD_SEND_PATH_DISCOVERY_REQ: [cmd][0][pubkey 32].
+// The request always floods, so SENT reports a flood.
+func (s *Server) sendPathDiscovery(ss *session, payload []byte) error {
+	if s.sendDiscovery == nil || len(payload) < 2+32 || payload[1] != 0 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	to := core.MeshCoreID(payload[2:34])
+	if s.node.Contacts().GetByPubKey(to) == nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+	}
+	tag, est, err := s.sendDiscovery(ss.ctx, to)
+	if err != nil {
+		s.log.Warn("path discovery failed", "to", to.String(), "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+	return ss.send(serial.EncodeSent(serial.SentTypeFlood, tag, uint32(est.Milliseconds())))
+}
+
+// pushPathDiscovery emits PUSH_CODE_PATH_DISCOVERY_RESPONSE:
+// [code][0][pubkey prefix 6][out_path_len][out_path][in_path_len][in_path].
+func (s *Server) pushPathDiscovery(e *event.PathDiscoveryResponse) {
+	b := append([]byte{serial.PushCodePathDiscoveryResponse, 0}, e.From[:6]...)
+	b = append(append(b, e.OutPathLen), e.OutPath...)
+	b = append(append(b, e.InPathLen), e.InPath...)
+	s.pushToSessions(b)
 }
 
 // receivedRoute returns the path_len byte and SNR (0.25 dB units) reported for a

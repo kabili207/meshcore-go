@@ -297,7 +297,7 @@ func (n *CompanionNode) sendTxtMsg(to core.MeshCoreID, m txtMsg) (SendResult, er
 			n.base.Router.SendFloodScopedDelayed(pkt, m.delay)
 		}
 		res.Flood = true
-		res.EstTimeout = time.Duration(sendTimeoutBaseMS+floodTimeoutFactor*airtimeMS) * time.Millisecond
+		res.EstTimeout = n.floodTimeout(pkt)
 	}
 
 	n.log.Debug("sent text",

@@ -116,9 +116,10 @@ type BaseNode struct {
 	autoUpdateContacts bool
 	autoAdd            atomic.Pointer[AutoAddPolicy] // nil adds every new node
 
-	// reciprocatePath decides whether a flooded PATH gets a reciprocal PATH. Nil
-	// means never, as on firmware repeaters and room servers.
-	reciprocatePath func(*codec.PathContent) bool
+	// reciprocatePath decides whether a flooded PATH gets a reciprocal PATH,
+	// and whether the node consumed the PATH's bundled content. Nil means
+	// never reciprocate, as on firmware repeaters and room servers.
+	reciprocatePath func(pkt *codec.Packet, src transport.PacketSource, from *contact.ContactInfo, content *codec.PathContent) (reciprocate, consumed bool)
 
 	extraAckTransmits atomic.Int32
 

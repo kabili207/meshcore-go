@@ -3,11 +3,14 @@ package node
 import (
 	"crypto/rand"
 	"fmt"
+	"time"
 
 	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
 	"github.com/kabili207/meshcore-go/device/contact"
+	"github.com/kabili207/meshcore-go/device/event"
+	"github.com/kabili207/meshcore-go/transport"
 )
 
 // telemPermBase is the firmware TELEM_PERM_BASE permission bit.
@@ -27,12 +30,20 @@ func (n *CompanionNode) ResetPath(to core.MeshCoreID) {
 // that updates the contact's out_path. Firmware models this as a forced-flood
 // telemetry request (CMD_SEND_PATH_DISCOVERY_REQ).
 func (n *CompanionNode) SendPathDiscovery(to core.MeshCoreID) error {
+	_, _, err := n.SendPathDiscoveryReq(to)
+	return err
+}
+
+// SendPathDiscoveryReq is SendPathDiscovery that also returns the request tag
+// and how long to wait for the answer. The answer arrives as an
+// event.PathDiscoveryResponse with the same tag.
+func (n *CompanionNode) SendPathDiscoveryReq(to core.MeshCoreID) (tag uint32, estTimeout time.Duration, err error) {
 	secret, err := n.base.Contacts().GetSharedSecret(to)
 	if err != nil {
-		return fmt.Errorf("shared secret: %w", err)
+		return 0, 0, fmt.Errorf("shared secret: %w", err)
 	}
 
-	tag := n.clk.GetCurrentTimeUnique()
+	tag = n.clk.GetCurrentTimeUnique()
 	// Request data: inverse permission mask (base only) + 3 reserved bytes + a
 	// random blob to keep the packet hash unique across retries.
 	reqData := make([]byte, 8)
@@ -43,7 +54,7 @@ func (n *CompanionNode) SendPathDiscovery(to core.MeshCoreID) error {
 
 	encrypted, err := crypto.EncryptAddressedWithSecret(content, secret)
 	if err != nil {
-		return fmt.Errorf("encrypt path discovery: %w", err)
+		return 0, 0, fmt.Errorf("encrypt path discovery: %w", err)
 	}
 	mac, ciphertext := codec.SplitMAC(encrypted)
 	selfID := n.base.ID()
@@ -51,19 +62,36 @@ func (n *CompanionNode) SendPathDiscovery(to core.MeshCoreID) error {
 	pkt := codec.NewPacket(codec.PayloadTypeReq, codec.RouteTypeFlood, payload)
 	// Always flood, even if a (possibly stale) direct path is known.
 	n.base.Router.SendFloodScoped(pkt)
-	return nil
+	return tag, n.floodTimeout(pkt), nil
 }
 
 // shouldReciprocatePath reports whether a flooded PATH should get a reciprocal
-// PATH. The answer to our own path discovery does not, as in firmware.
-func (n *CompanionNode) shouldReciprocatePath(content *codec.PathContent) bool {
+// PATH. The answer to our own path discovery does not, and is reported as an
+// event.PathDiscoveryResponse instead of a response (firmware
+// MyMesh::onContactPathRecv).
+func (n *CompanionNode) shouldReciprocatePath(pkt *codec.Packet, src transport.PacketSource, from *contact.ContactInfo, content *codec.PathContent) (reciprocate, consumed bool) {
 	if content.ExtraType == codec.PayloadTypeResponse && len(content.Extra) > 4 {
 		resp, err := codec.ParseResponseContent(content.Extra)
 		if err == nil && resp.Tag != 0 && n.pendingDiscovery.CompareAndSwap(resp.Tag, 0) {
-			return false
+			n.base.emitEvent(&event.PathDiscoveryResponse{
+				Event:      n.base.baseEvent(pkt, src, from.ID),
+				Tag:        resp.Tag,
+				OutPathLen: content.PathLen,
+				OutPath:    content.Path,
+				InPathLen:  pkt.PathLen,
+				InPath:     pkt.Path,
+			})
+			return false, true
 		}
 	}
-	return true
+	return true, false
+}
+
+// floodTimeout is how long to wait for a reply to a flooded packet (firmware
+// calcFloodTimeoutMillisFor), from its airtime before routing.
+func (n *CompanionNode) floodTimeout(pkt *codec.Packet) time.Duration {
+	airtimeMS := uint32(n.base.Router.Radio().Airtime(2 + len(pkt.Payload)).Milliseconds())
+	return time.Duration(sendTimeoutBaseMS+floodTimeoutFactor*airtimeMS) * time.Millisecond
 }
 
 // SendTrace broadcasts a TRACE along the given relay-hash route, collecting the

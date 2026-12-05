@@ -328,9 +328,15 @@ func (b *BaseNode) handlePath(pkt *codec.Packet, src transport.PacketSource) {
 		})
 	}
 
-	if pkt.IsFlood() && b.reciprocatePath != nil && b.reciprocatePath(pathContent) {
-		if err := b.sendReciprocalPath(pkt, secret, ct.ID, pathContent.PathLen, pathContent.Path, reciprocalPathDelay); err != nil {
-			b.log.Debug("failed to send reciprocal path", "error", err)
+	if pkt.IsFlood() && b.reciprocatePath != nil {
+		reciprocate, consumed := b.reciprocatePath(pkt, src, ct, pathContent)
+		if reciprocate {
+			if err := b.sendReciprocalPath(pkt, secret, ct.ID, pathContent.PathLen, pathContent.Path, reciprocalPathDelay); err != nil {
+				b.log.Debug("failed to send reciprocal path", "error", err)
+			}
+		}
+		if consumed {
+			return
 		}
 	}
 

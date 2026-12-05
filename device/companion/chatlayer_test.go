@@ -293,3 +293,83 @@ func TestHasConnectionAndLogout(t *testing.T) {
 		t.Errorf("replies = %x, want OK, OK, NOT_FOUND", resp)
 	}
 }
+
+func TestSendControlDataCmd(t *testing.T) {
+	var sent []byte
+	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
+	s := NewServer(Config{
+		Node:            node,
+		SendControlData: func(_ context.Context, data []byte) error { sent = bytes.Clone(data); return nil },
+	})
+	resp := collectResponses(t, s, bytes.Join([][]byte{
+		cmd(serial.CmdSendControlData, 0x81, 5, 6),
+		cmd(serial.CmdSendControlData, 0x01, 5),
+	}, nil))
+	if !bytes.Equal(resp[0], serial.EncodeOK()) || !bytes.Equal(sent, []byte{0x81, 5, 6}) {
+		t.Errorf("flagged: reply %x, sent %x", resp[0], sent)
+	}
+	if !bytes.Equal(resp[1], serial.EncodeErr(serial.ErrCodeUnsupportedCmd)) {
+		t.Errorf("unflagged: reply %x, want UNSUPPORTED", resp[1])
+	}
+}
+
+// Firmware pushes zero-hop CONTROL packets with the 0x80 flag as
+// PUSH_CODE_CONTROL_DATA, and ignores the rest.
+func TestControlDataPush(t *testing.T) {
+	s, _ := newTestServer()
+	var out bytes.Buffer
+	s.addSession(&session{srv: s, w: &out, ctx: context.Background()})
+
+	zeroHop := codec.NewPacket(codec.PayloadTypeControl, codec.RouteTypeDirect, []byte{0x90, 1, 2})
+	zeroHop.SNR = 12
+	relayed := codec.NewPacket(codec.PayloadTypeControl, codec.RouteTypeDirect, []byte{0x90, 3})
+	relayed.PathLen, relayed.Path = 1, []byte{0xAA}
+	unflagged := codec.NewPacket(codec.PayloadTypeControl, codec.RouteTypeDirect, []byte{0x10})
+	for _, p := range []*codec.Packet{zeroHop, relayed, unflagged} {
+		s.handleEvent(&event.PacketReceived{Event: event.Event{RawPacket: p}})
+	}
+
+	frames := decodeFrames(&out)
+	want := []byte{serial.PushCodeControlData, 12, 0, 0, 0x90, 1, 2}
+	if len(frames) != 1 || !bytes.Equal(frames[0], want) {
+		t.Errorf("pushed %x, want only %x", frames, want)
+	}
+}
+
+func TestPathDiscoveryCmdAndPush(t *testing.T) {
+	var id core.MeshCoreID
+	id[0] = 0x66
+	c := &contact.ContactInfo{ID: id, OutPathLen: 0xFF}
+	node := &fakeNode{clk: clock.New(), contacts: &stubStore{list: []*contact.ContactInfo{c}}}
+	s := NewServer(Config{
+		Node: node,
+		SendPathDiscovery: func(_ context.Context, to core.MeshCoreID) (uint32, time.Duration, error) {
+			return 0x1234, 2500 * time.Millisecond, nil
+		},
+	})
+	var unknown core.MeshCoreID
+	resp := collectResponses(t, s, bytes.Join([][]byte{
+		cmd(append([]byte{serial.CmdSendPathDiscoveryReq, 0}, id[:]...)...),
+		cmd(append([]byte{serial.CmdSendPathDiscoveryReq, 0}, unknown[:]...)...),
+	}, nil))
+	if !bytes.Equal(resp[0], serial.EncodeSent(serial.SentTypeFlood, 0x1234, 2500)) {
+		t.Errorf("SENT = %x", resp[0])
+	}
+	if !bytes.Equal(resp[1], serial.EncodeErr(serial.ErrCodeNotFound)) {
+		t.Errorf("unknown contact = %x, want NOT_FOUND", resp[1])
+	}
+
+	var out bytes.Buffer
+	s.addSession(&session{srv: s, w: &out, ctx: context.Background()})
+	s.handleEvent(&event.PathDiscoveryResponse{
+		Event:      event.Event{From: id},
+		Tag:        0x1234,
+		OutPathLen: 2, OutPath: []byte{0xA1, 0xA2},
+		InPathLen: 1, InPath: []byte{0xB1},
+	})
+	want := append([]byte{serial.PushCodePathDiscoveryResponse, 0}, id[:6]...)
+	want = append(want, 2, 0xA1, 0xA2, 1, 0xB1)
+	if frames := decodeFrames(&out); len(frames) != 1 || !bytes.Equal(frames[0], want) {
+		t.Errorf("pushed %x, want %x", frames, want)
+	}
+}
