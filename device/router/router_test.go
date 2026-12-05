@@ -552,6 +552,22 @@ func TestHandlePacket_MonitorFiresBeforeDedup(t *testing.T) {
 	}
 }
 
+// Firmware logs a MULTIPART reception as received (logRx), not the ACK inside it.
+func TestHandlePacket_MonitorSeesMultipart(t *testing.T) {
+	r := New(Config{SelfID: selfID(0xAA)})
+	var seen []uint8
+	r.SetPacketMonitor(func(pkt *codec.Packet, src transport.PacketSource) {
+		if src != transport.PacketSourceLocal {
+			seen = append(seen, pkt.PayloadType())
+		}
+	})
+	mp := codec.BuildMultipartPayload(1, codec.PayloadTypeAck, codec.BuildAckPayload(0x0A0B0C0D))
+	r.HandlePacket(makeFloodPacket(codec.PayloadTypeMultipart, mp), transport.PacketSourceSerial)
+	if len(seen) != 1 || seen[0] != codec.PayloadTypeMultipart {
+		t.Errorf("monitor saw payload types %v, want just MULTIPART", seen)
+	}
+}
+
 // --- Version Gate ---
 
 func TestHandlePacket_UnsupportedVersion(t *testing.T) {

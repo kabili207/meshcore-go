@@ -571,12 +571,13 @@ func (r *Router) Counters() *RouterCounters { return &r.counters }
 //
 // This corresponds to the firmware's Mesh::onRecvPacket() + routeRecvPacket().
 func (r *Router) HandlePacket(pkt *codec.Packet, src transport.PacketSource) {
-	r.handlePacket(pkt, src, 0)
+	r.handlePacket(pkt, src, 0, false)
 }
 
 // handlePacket is HandlePacket with an extra wait for a forwarded ACK, used
-// when handleMultipart feeds a multipart ACK's inner ACK back in.
-func (r *Router) handlePacket(pkt *codec.Packet, src transport.PacketSource, ackDelay time.Duration) {
+// when handleMultipart feeds a multipart ACK's inner ACK back in. inner marks
+// that ACK, which the monitor already saw as the MULTIPART it arrived in.
+func (r *Router) handlePacket(pkt *codec.Packet, src transport.PacketSource, ackDelay time.Duration, inner bool) {
 	// Gate 1: version check
 	if pkt.PayloadVersion() > codec.PayloadVer1 {
 		r.log.Debug("dropping packet with unsupported version",
@@ -597,12 +598,6 @@ func (r *Router) handlePacket(pkt *codec.Packet, src transport.PacketSource, ack
 
 	r.counters.PacketsRecv.Add(1)
 
-	// Gate 2: multipart reassembly
-	if pkt.PayloadType() == codec.PayloadTypeMultipart {
-		r.handleMultipart(pkt, src)
-		return
-	}
-
 	// Monitor hook: fires for every valid reception BEFORE dedup, regardless of
 	// routing decisions. Observers must see every physical reception, including
 	// duplicate copies of a flood that arrived via different paths (the dedup
@@ -610,7 +605,15 @@ func (r *Router) handlePacket(pkt *codec.Packet, src transport.PacketSource, ack
 	// matches the firmware, which captures at logRx/logRxRaw before hasSeen().
 	// Only the version and transport-code gates run ahead of this, since those
 	// reject malformed or foreign-scoped packets that never should be reported.
-	r.notifyMonitor(pkt, src)
+	if !inner {
+		r.notifyMonitor(pkt, src)
+	}
+
+	// Gate 2: multipart reassembly
+	if pkt.PayloadType() == codec.PayloadTypeMultipart {
+		r.handleMultipart(pkt, src)
+		return
+	}
 
 	// Gate 3: deduplication. HasSeen checks and records in one step; firmware
 	// splits this into wasSeen/markSeen, but the whole receive path here runs
@@ -691,7 +694,7 @@ func (r *Router) handleMultipart(pkt *codec.Packet, src transport.PacketSource) 
 	}
 	// Relaying waits for the copies still on their way, 300ms apart
 	// (firmware forwardMultipartDirect).
-	r.handlePacket(inner, src, time.Duration(frag.Remaining+1)*MultiAckSpacing)
+	r.handlePacket(inner, src, time.Duration(frag.Remaining+1)*MultiAckSpacing, true)
 }
 
 // handleDirectForward processes a direct-routed packet with hop count >= 1.

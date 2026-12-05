@@ -232,13 +232,8 @@ implementation. It isn't a `Transport`. It subscribes with
 
 About 500 to 700 lines plus tests.
 
-Two router details:
-
-- The monitor runs after the multipart gate (`device/router/router.go:447` vs
-  `:459`), so MULTIPART receptions are never reported. The firmware reports them.
-  Move the call above the gate.
-- `Packet.SNR` exists, but none of our transports carry RF data, so the
-  SNR/RSSI/score fields stay omitted unless a future transport supplies them.
+`Packet.SNR` exists, but none of our transports carry RF data, so the
+SNR/RSSI/score fields stay omitted unless a future transport supplies them.
 
 ## Agessaman firmware extras
 
