@@ -7,14 +7,14 @@ import "time"
 // retransmit delays by each packet's airtime, so the router needs them to
 // space its relays the same way.
 type RadioParams struct {
+	FrequencyMHz    float64 // e.g. 869.618; reported by the CLI, not used for airtime
 	BandwidthKHz    float64 // e.g. 62.5
 	SpreadingFactor uint8   // 5-12
 	CodingRate      uint8   // 5-8, meaning 4/5 to 4/8
 }
 
-// DefaultRadioParams is firmware's documented default radio, 869.618,62.5,8,5
-// (only bandwidth, spreading factor and coding rate affect airtime).
-var DefaultRadioParams = RadioParams{BandwidthKHz: 62.5, SpreadingFactor: 8, CodingRate: 5}
+// DefaultRadioParams is firmware's documented default radio, 869.618,62.5,8,5.
+var DefaultRadioParams = RadioParams{FrequencyMHz: 869.618, BandwidthKHz: 62.5, SpreadingFactor: 8, CodingRate: 5}
 
 // Airtime estimates how long a LoRa packet of n bytes spends on air, the value
 // firmware's getEstAirtimeFor returns. It is ported from RadioLib 7.7.1's

@@ -14,13 +14,6 @@ firmware release was analyzed, see [UPGRADE_1.17.md](UPGRADE_1.17.md) and
 Hardware commands (`CMD_REBOOT`, `CMD_FACTORY_RESET`, `CMD_SET_DEVICE_PIN`) stay
 unsupported on purpose.
 
-## Repeater and room server
-
-- **The repeater has no `radio`, `freq`, `bw`, `sf` or `cr` CLI keys.** Firmware's
-  `CommonRadioPrefs` gives every role `get`/`set radio freq,bw,sf,cr`. The room
-  server has them. `RepeaterConfig.Radio` holds bandwidth, SF and CR, but not
-  the frequency.
-
 ## Timing
 
 Relay and reply delays match firmware. Still missing:

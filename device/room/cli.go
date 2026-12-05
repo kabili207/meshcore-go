@@ -401,22 +401,15 @@ func (s *Server) cliPassword(args []string) string {
 // setRadio handles "set radio freq,bw,sf,cr" with firmware's range checks
 // (CommonRadioPrefs::handleCommand).
 func (s *Server) setRadio(v string) error {
+	if _, _, _, _, ok := cli.ParseRadio(v); !ok {
+		return errors.New("invalid radio params")
+	}
 	parts := strings.Split(v, ",")
 	for i := range parts {
 		parts[i] = strings.TrimSpace(parts[i])
 	}
-	if len(parts) == 4 {
-		freq, errF := strconv.ParseFloat(parts[0], 32)
-		bw, errB := strconv.ParseFloat(parts[1], 32)
-		sf, errS := strconv.Atoi(parts[2])
-		cr, errC := strconv.Atoi(parts[3])
-		if errors.Join(errF, errB, errS, errC) == nil &&
-			freq >= 150 && freq <= 2500 && bw >= 7 && bw <= 500 && sf >= 5 && sf <= 12 && cr >= 5 && cr <= 8 {
-			s.cfg.RadioFreq, s.cfg.RadioBW, s.cfg.RadioSF, s.cfg.RadioCR = parts[0], parts[1], parts[2], parts[3]
-			return nil
-		}
-	}
-	return errors.New("invalid radio params")
+	s.cfg.RadioFreq, s.cfg.RadioBW, s.cfg.RadioSF, s.cfg.RadioCR = parts[0], parts[1], parts[2], parts[3]
+	return nil
 }
 
 func (s *Server) cliSetPerm(args []string) string {

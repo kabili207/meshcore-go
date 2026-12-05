@@ -198,6 +198,7 @@ func run() error {
 			r := comp.Base().Router
 			r.SetPathHashMode(st.PathHashMode)
 			r.SetRadio(router.RadioParams{
+				FrequencyMHz:    float64(st.RadioFreqKHz) / 1000,
 				BandwidthKHz:    float64(st.RadioBwHz) / 1000,
 				SpreadingFactor: st.RadioSF,
 				CodingRate:      st.RadioCR,

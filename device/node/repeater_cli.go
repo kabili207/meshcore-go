@@ -165,6 +165,21 @@ func (n *RepeaterNode) buildCLI() *cli.Dispatcher {
 			return nil
 		},
 	})
+	d.Key("radio", cli.ConfigKey{
+		Get: func() string {
+			p := r.Radio()
+			return fmt.Sprintf("%s,%s,%d,%d", cli.Ftoa(float32(p.FrequencyMHz)), cli.Ftoa3(float32(p.BandwidthKHz)), p.SpreadingFactor, p.CodingRate)
+		},
+		Set: func(v string) error {
+			freq, bw, sf, cr, ok := cli.ParseRadio(v)
+			if !ok {
+				return errors.New("invalid radio params")
+			}
+			r.SetRadio(router.RadioParams{FrequencyMHz: freq, BandwidthKHz: bw, SpreadingFactor: sf, CodingRate: cr})
+			return nil
+		},
+	})
+	d.Key("freq", cli.ConfigKey{Get: func() string { return cli.Ftoa(float32(r.Radio().FrequencyMHz)) }})
 	d.Key("txdelay", delayFactorKey(r.GetTxDelayFactor, r.SetTxDelayFactor))
 	d.Key("direct.txdelay", delayFactorKey(r.GetDirectTxDelayFactor, r.SetDirectTxDelayFactor))
 	d.Key("owner.info", cli.ConfigKey{

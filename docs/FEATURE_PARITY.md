@@ -76,8 +76,9 @@ defaults 64/64/8) are a parity match as of v1.17, which added the same three tie
 roles) maps to a shared `device/cli` dispatcher that the room and repeater both mount.
 The config/admin subset is implemented on both (get/set keys, `get acl`, `setperm`,
 `clock`, `time`/`reboot` via opt-in callbacks, `region`, `stats-*`, flood caps,
-`owner.info`, `advert.interval`, `multi.acks`); the repeater adds `advert`,
-`advert.zerohop`, `neighbors`, `neighbor.remove`, and `discover.neighbors`. The
+`owner.info`, `advert.interval`, `multi.acks`, `advert`, `advert.zerohop`, and
+`get`/`set radio`); the repeater adds `neighbors`, `neighbor.remove`, and
+`discover.neighbors`. The
 remaining firmware commands are hardware/radio (gps, sensor, log, ota, tempradio,
 bridge.*, pwrmgt.*, radio tuning) and stay N/A. `stats-radio` returns `unsupported` in
 both roles.
