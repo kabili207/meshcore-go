@@ -730,6 +730,7 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 
 	case serial.CmdSetAdvertName:
 		if name, err := serial.ParseSetAdvertName(payload); err == nil {
+			name = truncateUTF8(name, maxNameLen)
 			s.setName(name)
 			s.log.Info("advert name set", "name", name)
 		}
@@ -746,6 +747,23 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 
 	case serial.CmdSetPathHashMode:
 		return s.setPathHashMode(ss, payload)
+
+	case serial.CmdExportPrivateKey:
+		return ss.send([]byte{serial.RespCodeDisabled})
+
+	case serial.CmdGetAllowedRepeatFreq:
+		// No ranges: a software node has no radio to repeat on.
+		return ss.send([]byte{serial.RespAllowedRepeatFreq})
+
+	case serial.CmdHasConnection, serial.CmdLogout:
+		if len(payload) < 1+32 {
+			return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+		}
+		if payload[0] == serial.CmdLogout {
+			return ss.send(serial.EncodeOK())
+		}
+		// The node keeps no keep-alive connections the app can query.
+		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
 
 	default:
 		// Log the opcode so a real client's command sequence reveals what to
@@ -1674,9 +1692,8 @@ func (s *Server) sendContacts(ss *session, payload []byte) error {
 		return true
 	})
 
-	// Count is the number of Contact frames that follow; the client terminates
-	// on EndOfContacts regardless (matching real-firmware incremental sync).
-	if err := ss.send(serial.EncodeContactsStart(uint32(len(matched)))); err != nil {
+	// Firmware sends the total count, not the filtered count.
+	if err := ss.send(serial.EncodeContactsStart(uint32(s.node.Contacts().Count()))); err != nil {
 		return err
 	}
 	for _, c := range matched {
@@ -1964,6 +1981,10 @@ func contactToWire(c *contact.ContactInfo) *serial.Contact {
 func degToFixed(deg float64) int32 {
 	return int32(math.Round(deg * 1e6))
 }
+
+// maxNameLen is the longest node name firmware stores (node_name[32] with
+// its terminator).
+const maxNameLen = 31
 
 // truncateUTF8 cuts s to at most n bytes without splitting a character.
 func truncateUTF8(s string, n int) string {
