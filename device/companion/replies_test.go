@@ -20,6 +20,7 @@ func TestTrivialReplies(t *testing.T) {
 		want []byte
 	}{
 		{"export private key", []byte{serial.CmdExportPrivateKey}, []byte{serial.RespCodeDisabled}},
+		{"import private key", append([]byte{serial.CmdImportPrivateKey}, make([]byte, 64)...), []byte{serial.RespCodeDisabled}},
 		{"allowed repeat freq", []byte{serial.CmdGetAllowedRepeatFreq}, []byte{serial.RespAllowedRepeatFreq}},
 		{"has connection", append([]byte{serial.CmdHasConnection}, key...), serial.EncodeErr(serial.ErrCodeNotFound)},
 		{"logout", append([]byte{serial.CmdLogout}, key...), serial.EncodeOK()},

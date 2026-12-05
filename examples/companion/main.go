@@ -220,6 +220,8 @@ func run() error {
 			return comp.SendTrace(tag, authCode, flags, path)
 		},
 		SetFloodScope: comp.SetSendScope,
+		HasConnection: comp.IsConnected,
+		Logout:        comp.Logout,
 		SendSelfAdvert: func(_ context.Context, appData *codec.AdvertAppData, flood bool, scope router.TransportKey) error {
 			return comp.SendSelfAdvert(appData, flood, scope)
 		},

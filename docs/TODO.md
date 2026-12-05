@@ -15,18 +15,12 @@ Partly handled:
 
 - **`CMD_SEND_CHANNEL_DATA`** floods only. A send with an app-supplied path
   returns `ERR_CODE_UNSUPPORTED_CMD`.
-- **`CMD_LOGOUT` and `CMD_HAS_CONNECTION`** answer `OK` and `NOT_FOUND` without
-  looking at the node's keep-alive connections (`CompanionNode.IsConnected`).
 - **The telemetry modes from `CMD_SET_OTHER_PARAMS` are saved but unused.** The
   companion never answers a `GET_TELEMETRY_DATA` request from another node: it
   arrives as `event.RequestReceived`, and neither `device/companion` nor
   `examples/companion` handles it. Firmware's `onContactRequest` answers with at
   least the battery voltage, gated per category (base, location, environment)
   by the telemetry modes and the contact's permission flags.
-- **`PUSH_CODE_SEND_CONFIRMED` only reaches the session that sent the message.**
-  If the app reconnects before the ACK arrives, which is common over TCP, the
-  confirmation is lost and the app retries. Firmware keeps an expected-ACK
-  table and pushes to whichever app is connected.
 
 Not handled at all (`ERR_CODE_UNSUPPORTED_CMD`), roughly by priority:
 
@@ -37,9 +31,6 @@ Not handled at all (`ERR_CODE_UNSUPPORTED_CMD`), roughly by priority:
   an encoded path length (hash size in the top 2 bits, hop count in the low 6),
   validated like any path.
 - **`CMD_SET_CUSTOM_VAR`.** The getter exists.
-- **`CMD_IMPORT_PRIVATE_KEY`.** Needs a deliberate decision first, since it moves
-  private keys over the wire. `CMD_EXPORT_PRIVATE_KEY` answers
-  `RESP_CODE_DISABLED`, as firmware built without key export does.
 
 Hardware commands (`CMD_REBOOT`, `CMD_FACTORY_RESET`, `CMD_SET_DEVICE_PIN`) stay
 unsupported on purpose.

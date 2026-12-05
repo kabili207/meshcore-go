@@ -47,6 +47,7 @@ func TestSendMessageReportsRealAck(t *testing.T) {
 
 	var out bytes.Buffer
 	sess := &session{srv: s, w: &out, ctx: context.Background()}
+	s.addSession(sess)
 	if err := s.sendTextMsg(sess, sendTxtPayload(0, 2, 1700000000, id[:], "hello")); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +87,7 @@ func TestSendMessageAckBeforeReturn(t *testing.T) {
 	})
 	var out bytes.Buffer
 	sess := &session{srv: s, w: &out, ctx: context.Background()}
+	s.addSession(sess)
 	if err := s.sendTextMsg(sess, sendTxtPayload(0, 0, 1, id[:], "x")); err != nil {
 		t.Fatal(err)
 	}
@@ -239,5 +241,55 @@ func TestPathUpdatedAndContactsFullPushed(t *testing.T) {
 	}
 	if frames[1][0] != serial.PushCodeContactsFull {
 		t.Errorf("CONTACTS_FULL = %x", frames[1])
+	}
+}
+
+// An app that reconnects before the ACK arrives still gets SEND_CONFIRMED.
+func TestSendConfirmedReachesReconnectedApp(t *testing.T) {
+	var id core.MeshCoreID
+	id[0] = 0x23
+	c := &contact.ContactInfo{ID: id, OutPathLen: 0xFF}
+	node := &fakeNode{clk: clock.New(), contacts: &stubStore{list: []*contact.ContactInfo{c}}}
+	var onACK func()
+	s := NewServer(Config{
+		Node: node,
+		SendMessage: func(_ context.Context, _ core.MeshCoreID, req MessageRequest) (MessageResult, error) {
+			onACK = req.OnACK
+			return MessageResult{ExpectedACK: 0x55}, nil
+		},
+	})
+
+	var first, second bytes.Buffer
+	old := &session{srv: s, w: &first, ctx: context.Background()}
+	s.addSession(old)
+	if err := s.sendTextMsg(old, sendTxtPayload(0, 0, 1, id[:], "x")); err != nil {
+		t.Fatal(err)
+	}
+	s.removeSession(old)
+	s.addSession(&session{srv: s, w: &second, ctx: context.Background()})
+
+	onACK()
+	frames := decodeFrames(&second)
+	if len(frames) != 1 || frames[0][0] != serial.PushCodeSendConfirmed {
+		t.Errorf("new session got %x, want SEND_CONFIRMED", frames)
+	}
+}
+
+func TestHasConnectionAndLogout(t *testing.T) {
+	var server core.MeshCoreID
+	server[0] = 0x44
+	connected := map[core.MeshCoreID]bool{server: true}
+	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
+	s := NewServer(Config{
+		Node:          node,
+		HasConnection: func(id core.MeshCoreID) bool { return connected[id] },
+		Logout:        func(id core.MeshCoreID) { delete(connected, id) },
+	})
+	has := append([]byte{serial.CmdHasConnection}, server[:]...)
+	logout := append([]byte{serial.CmdLogout}, server[:]...)
+	resp := collectResponses(t, s, bytes.Join([][]byte{cmd(has...), cmd(logout...), cmd(has...)}, nil))
+	if !bytes.Equal(resp[0], serial.EncodeOK()) || !bytes.Equal(resp[1], serial.EncodeOK()) ||
+		!bytes.Equal(resp[2], serial.EncodeErr(serial.ErrCodeNotFound)) {
+		t.Errorf("replies = %x, want OK, OK, NOT_FOUND", resp)
 	}
 }

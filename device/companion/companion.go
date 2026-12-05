@@ -134,6 +134,13 @@ type Config struct {
 	// Without it, the command is unsupported.
 	SendChannelData func(ctx context.Context, channelKey []byte, dataType uint16, data []byte) error
 
+	// HasConnection and Logout, if set, answer CMD_HAS_CONNECTION and
+	// CMD_LOGOUT from the node's keep-alive connections to servers it logged
+	// into. CompanionNode.IsConnected and CompanionNode.Logout fit. Without
+	// them, HAS_CONNECTION answers NOT_FOUND and LOGOUT does nothing.
+	HasConnection func(id core.MeshCoreID) bool
+	Logout        func(id core.MeshCoreID)
+
 	// ApplySettings, if set, is called with the current settings once in
 	// NewServer and again whenever the app changes one, so the node can apply
 	// the radio, path hash mode, multi-ACK and auto-add settings. It runs with
@@ -266,6 +273,8 @@ type Server struct {
 	sendChanMsg   func(ctx context.Context, channelKey []byte, senderName, text string, timestamp uint32) error
 	applySettings func(Settings)
 	sendChanData  func(ctx context.Context, channelKey []byte, dataType uint16, data []byte) error
+	hasConnection func(id core.MeshCoreID) bool
+	logout        func(id core.MeshCoreID)
 	sendLogin     func(ctx context.Context, to core.MeshCoreID, password string) error
 	sendStatus    func(ctx context.Context, to core.MeshCoreID) error
 	sendTelemetry func(ctx context.Context, to core.MeshCoreID) (uint32, error)
@@ -416,6 +425,8 @@ func NewServer(cfg Config) *Server {
 		sendChanMsg:   cfg.SendChannelMessage,
 		applySettings: cfg.ApplySettings,
 		sendChanData:  cfg.SendChannelData,
+		hasConnection: cfg.HasConnection,
+		logout:        cfg.Logout,
 		sendLogin:     cfg.SendLogin,
 		sendStatus:    cfg.SendStatus,
 		sendTelemetry: cfg.SendTelemetry,
@@ -773,11 +784,21 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 		if len(payload) < 1+32 {
 			return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
 		}
+		id := core.MeshCoreID(payload[1:33])
 		if payload[0] == serial.CmdLogout {
+			if s.logout != nil {
+				s.logout(id)
+			}
 			return ss.send(serial.EncodeOK())
 		}
-		// The node keeps no keep-alive connections the app can query.
+		if s.hasConnection != nil && s.hasConnection(id) {
+			return ss.send(serial.EncodeOK())
+		}
 		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+
+	case serial.CmdImportPrivateKey:
+		// Disabled, like export: the app never replaces the node's identity.
+		return ss.send([]byte{serial.RespCodeDisabled})
 
 	default:
 		// Log the opcode so a real client's command sequence reveals what to
@@ -1108,7 +1129,7 @@ func (s *Server) sendTextMsg(ss *session, payload []byte) error {
 	start := time.Now()
 	flood, err := s.sendDM(ss.ctx, ct.ID, req.Text, req.TxtType, req.Attempt, func() {
 		rtt := uint32(time.Since(start).Milliseconds())
-		_ = ss.send(serial.EncodeSendConfirmed(token, rtt))
+		s.pushToSessions(serial.EncodeSendConfirmed(token, rtt))
 	})
 	if err != nil {
 		s.log.Warn("send failed", "to", ct.ID.String(), "error", err)
@@ -1152,8 +1173,10 @@ func (s *Server) sendTextMsgV2(ss *session, payload []byte) error {
 		Timestamp: req.SenderTS,
 		OnACK: func() {
 			<-ready
+			// Firmware pushes to whichever app is connected, which may have
+			// reconnected since sending.
 			if ack := expected.Load(); ack != 0 {
-				_ = ss.send(serial.EncodeSendConfirmed(ack, uint32(time.Since(start).Milliseconds())))
+				s.pushToSessions(serial.EncodeSendConfirmed(ack, uint32(time.Since(start).Milliseconds())))
 			}
 		},
 	})

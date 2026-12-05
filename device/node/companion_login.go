@@ -106,6 +106,12 @@ func (n *CompanionNode) IsConnected(id core.MeshCoreID) bool {
 	return n.connections.IsConnected(id)
 }
 
+// Logout stops keeping the connection to the given server alive (firmware
+// stopConnection). It does not notify the server.
+func (n *CompanionNode) Logout(id core.MeshCoreID) {
+	n.connections.Remove(id)
+}
+
 // sendToContact routes a packet directly when a path to the contact is known,
 // otherwise floods it.
 func (n *CompanionNode) sendToContact(pkt *codec.Packet, ct *contact.ContactInfo) {

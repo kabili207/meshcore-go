@@ -344,6 +344,7 @@ func TestSendTextMsgAndConfirm(t *testing.T) {
 
 	var out bytes.Buffer
 	sess := &session{srv: s, w: &out, ctx: context.Background()}
+	s.addSession(sess)
 	if err := s.sendTextMsg(sess, payload); err != nil {
 		t.Fatalf("sendTextMsg: %v", err)
 	}
