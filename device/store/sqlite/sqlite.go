@@ -1,7 +1,7 @@
-// Package sqlite stores a companion node's contacts, channels and settings in a
-// single SQLite database. Changes are committed as they happen, so they survive
-// a crash or kill. A power loss can drop the latest commits but leaves the
-// database consistent.
+// Package sqlite stores a companion node's contacts, channels and settings, and
+// a node directory (see nodedir), in a single SQLite database. Changes are
+// committed as they happen, so they survive a crash or kill. A power loss can
+// drop the latest commits but leaves the database consistent.
 package sqlite
 
 import (
@@ -17,6 +17,7 @@ import (
 	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/device/companion"
 	"github.com/kabili207/meshcore-go/device/contact"
+	"github.com/kabili207/meshcore-go/device/nodedir"
 )
 
 // migrations are applied in order. PRAGMA user_version records how many have
@@ -44,10 +45,22 @@ var migrations = []string{`
 		key   TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	);
+`, `
+	CREATE TABLE nodes (
+		id          BLOB PRIMARY KEY CHECK (length(id) = 32),
+		name        TEXT NOT NULL,
+		type        INTEGER NOT NULL,
+		lat         REAL,
+		lon         REAL,
+		advert_ts   INTEGER NOT NULL,
+		last_heard  INTEGER NOT NULL,
+		hop_count   INTEGER NOT NULL
+	);
+	CREATE INDEX nodes_name ON nodes (name);
 `}
 
-// Store is a SQLite-backed contact.ContactPersistence and
-// companion.Persistence.
+// Store is a SQLite-backed contact.ContactPersistence, companion.Persistence
+// and nodedir.Store.
 type Store struct {
 	db     *sql.DB
 	closed atomic.Bool
@@ -56,6 +69,7 @@ type Store struct {
 var (
 	_ contact.ContactPersistence = (*Store)(nil)
 	_ companion.Persistence      = (*Store)(nil)
+	_ nodedir.Store              = (*Store)(nil)
 )
 
 // Open opens the database at path, creating it if needed and bringing its schema

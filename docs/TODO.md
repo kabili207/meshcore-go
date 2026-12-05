@@ -66,6 +66,9 @@ Found while working here, but the fixes belong to other projects:
   `SetSendScope`/`ClearSendScope` calls in `sendToMeshCore`, and pass each
   mapping's `regionKey` per send through `BaseNode.SendGroupText`.
 
+- **mesh-bridge** keeps its own `meshcore_nodes` table. It can implement
+  `nodedir.Store` on it and record through a `nodedir.Directory`, which adds the
+  replay check its `handleAdvert` lacks.
 - **meshcore-room-server** still has its own `observer/` package. Switch it to
   `device/observer` (`RoomName` becomes `Name`, set `Model`, and adapt `Stats`)
   and delete the copy.
