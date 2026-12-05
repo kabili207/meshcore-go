@@ -18,9 +18,6 @@ Partly handled:
 
 Not handled at all (`ERR_CODE_UNSUPPORTED_CMD`), roughly by priority:
 
-- **`CMD_SEND_RAW_DATA`, `CMD_SEND_RAW_PACKET`.** Since v1.18, raw data's byte 1 is
-  an encoded path length (hash size in the top 2 bits, hop count in the low 6),
-  validated like any path.
 - **`CMD_SET_CUSTOM_VAR`.** The getter exists.
 
 Hardware commands (`CMD_REBOOT`, `CMD_FACTORY_RESET`, `CMD_SET_DEVICE_PIN`) stay

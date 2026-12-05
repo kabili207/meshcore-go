@@ -145,6 +145,16 @@ type Config struct {
 	// small adapter.
 	SendPathDiscovery func(ctx context.Context, to core.MeshCoreID) (tag uint32, estTimeout time.Duration, err error)
 
+	// SendRawData, if set, sends CMD_SEND_RAW_DATA's payload as RAW_CUSTOM
+	// along the app's direct path (pathLen is the wire path_len byte).
+	// BaseNode.SendRawData fits.
+	SendRawData func(ctx context.Context, pathLen uint8, path, data []byte) error
+
+	// SendRawPacket, if set, queues a packet the app built itself, for
+	// CMD_SEND_RAW_PACKET. The server parses and validates it first.
+	// Router.SendRaw fits with a small adapter.
+	SendRawPacket func(ctx context.Context, pkt *codec.Packet, priority uint8) error
+
 	// Sign, if set, signs data with the node's identity key for the
 	// CMD_SIGN_START, CMD_SIGN_DATA and CMD_SIGN_FINISH sequence.
 	// BaseNode.Sign fits.
@@ -293,6 +303,8 @@ type Server struct {
 	sendControl   func(ctx context.Context, data []byte) error
 	sendDiscovery func(ctx context.Context, to core.MeshCoreID) (uint32, time.Duration, error)
 	sign          func(data []byte) []byte
+	sendRawData   func(ctx context.Context, pathLen uint8, path, data []byte) error
+	sendRawPacket func(ctx context.Context, pkt *codec.Packet, priority uint8) error
 	logout        func(id core.MeshCoreID)
 	sendLogin     func(ctx context.Context, to core.MeshCoreID, password string) error
 	sendStatus    func(ctx context.Context, to core.MeshCoreID) error
@@ -448,6 +460,8 @@ func NewServer(cfg Config) *Server {
 		sendControl:   cfg.SendControlData,
 		sendDiscovery: cfg.SendPathDiscovery,
 		sign:          cfg.Sign,
+		sendRawData:   cfg.SendRawData,
+		sendRawPacket: cfg.SendRawPacket,
 		logout:        cfg.Logout,
 		sendLogin:     cfg.SendLogin,
 		sendStatus:    cfg.SendStatus,
@@ -796,6 +810,12 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 
 	case serial.CmdSendChannelData:
 		return s.sendChannelData(ss, payload)
+
+	case serial.CmdSendRawData:
+		return s.sendRawDataCmd(ss, payload)
+
+	case serial.CmdSendRawPacket:
+		return s.sendRawPacketCmd(ss, payload)
 
 	case serial.CmdSignStart, serial.CmdSignData, serial.CmdSignFinish:
 		return s.signCmd(ss, payload)
@@ -1340,6 +1360,7 @@ func (s *Server) handleEvent(evt any) {
 		s.pushPathDiscovery(e)
 	case *event.PacketReceived:
 		s.pushControlData(e.RawPacket)
+		s.pushRawData(e.RawPacket)
 	}
 }
 
@@ -1713,6 +1734,56 @@ func (s *Server) sendChannelData(ss *session, payload []byte) error {
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
 	return ss.send(serial.EncodeOK())
+}
+
+// sendRawDataCmd handles CMD_SEND_RAW_DATA: [cmd][path_len][path][data],
+// with at least 4 bytes of data. Flood (path_len 0xFF) is not supported, as
+// in firmware.
+func (s *Server) sendRawDataCmd(ss *session, payload []byte) error {
+	if s.sendRawData == nil || len(payload) < 6 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	pathLen := payload[1]
+	info := codec.PathInfoFromWireByte(pathLen)
+	if pathLen == serial.PathLenUnknown || !info.IsValid() {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	i := 2 + info.ByteLen()
+	if i+4 > len(payload) {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	if err := s.sendRawData(ss.ctx, pathLen, payload[2:i], payload[i:]); err != nil {
+		s.log.Warn("raw data send failed", "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+	return ss.send(serial.EncodeOK())
+}
+
+// sendRawPacketCmd handles CMD_SEND_RAW_PACKET: [cmd][priority][packet].
+func (s *Server) sendRawPacketCmd(ss *session, payload []byte) error {
+	if s.sendRawPacket == nil || len(payload) < 4 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	pkt := &codec.Packet{}
+	if err := pkt.ReadFrom(payload[2:]); err != nil || pkt.PayloadVersion() != codec.PayloadVer1 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	if err := s.sendRawPacket(ss.ctx, pkt, payload[1]); err != nil {
+		s.log.Warn("raw packet send failed", "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+	return ss.send(serial.EncodeOK())
+}
+
+// pushRawData pushes a RAW_CUSTOM packet that reached us directly as
+// PUSH_CODE_RAW_DATA: [code][snr][rssi][0xFF][payload] (firmware
+// onRawDataRecv). Like firmware, it is not queued for an absent app.
+func (s *Server) pushRawData(pkt *codec.Packet) {
+	if pkt == nil || pkt.PayloadType() != codec.PayloadTypeRawCustom || pkt.IsFlood() || pkt.HopCount() != 0 {
+		return
+	}
+	b := []byte{serial.PushCodeRawData, byte(pkt.SNR), 0, 0xFF}
+	s.pushToSessions(append(b, pkt.Payload...))
 }
 
 // maxSignDataLen is firmware's MAX_SIGN_DATA_LEN.

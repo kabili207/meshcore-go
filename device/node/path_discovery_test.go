@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -71,5 +72,31 @@ func TestSendControlData(t *testing.T) {
 	p := cap.snapshot()[0]
 	if p.PayloadType() != codec.PayloadTypeControl || p.IsFlood() || p.HopCount() != 0 {
 		t.Errorf("sent type=%d flood=%v hops=%d, want zero-hop CONTROL", p.PayloadType(), p.IsFlood(), p.HopCount())
+	}
+}
+
+func TestSendRawData(t *testing.T) {
+	n, cap := newTestCompanion(t)
+	if err := n.base.SendRawData(0, nil, []byte{1, 2, 3}); !errors.Is(err, ErrBadRawData) {
+		t.Errorf("3 bytes: %v, want ErrBadRawData", err)
+	}
+	if err := n.base.SendRawData(0x41, []byte{0xA1, 0xA2}, []byte{1, 2, 3, 4}); err != nil {
+		t.Fatal(err)
+	}
+	p := cap.snapshot()[0]
+	if p.PayloadType() != codec.PayloadTypeRawCustom || p.IsFlood() || p.PathLen != 0x41 || !bytes.Equal(p.Path, []byte{0xA1, 0xA2}) {
+		t.Errorf("sent type=%d flood=%v path=%x/%x", p.PayloadType(), p.IsFlood(), p.PathLen, p.Path)
+	}
+}
+
+// Router.SendRaw leaves a prebuilt packet's route and path alone.
+func TestRouterSendRaw(t *testing.T) {
+	n, cap := newTestCompanion(t)
+	pkt := codec.NewPacket(codec.PayloadTypeRawCustom, codec.RouteTypeFlood, []byte{1, 2, 3, 4})
+	pkt.PathLen, pkt.Path = 2, []byte{0x11, 0x22}
+	n.base.Router.SendRaw(pkt, 1)
+	p := cap.snapshot()[0]
+	if !p.IsFlood() || p.PathLen != 2 || !bytes.Equal(p.Path, []byte{0x11, 0x22}) {
+		t.Errorf("sent flood=%v path=%x/%x, want it unchanged", p.IsFlood(), p.PathLen, p.Path)
 	}
 }

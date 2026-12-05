@@ -926,6 +926,12 @@ func (r *Router) SendFlood(pkt *codec.Packet) {
 	r.enqueue(pkt, PriorityFloodData, 0, 0, true)
 }
 
+// SendRaw queues a packet exactly as given, with no route, path or dedup
+// handling, as firmware's Dispatcher::sendPacket does. Priority 0 is highest.
+func (r *Router) SendRaw(pkt *codec.Packet, priority uint8) {
+	r.enqueue(pkt, priority, 0, 0, true)
+}
+
 // SendTrace broadcasts a TRACE packet. TRACE routing is driven by the relay
 // hashes embedded in the payload, and PathLen is a raw hop counter (0 at the
 // origin) rather than a wire path byte — so unlike other sends the wire path is

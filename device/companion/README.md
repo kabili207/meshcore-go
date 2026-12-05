@@ -75,6 +75,9 @@ this package does not implement BLE.
   a relay-hash path (per-hop SNRs). `SEND_PATH_DISCOVERY_REQ` →
   `PATH_DISCOVERY_RESPONSE` floods a request to a contact and reports the
   routes both ways.
+- **Raw sends**: `SEND_RAW_DATA` sends `RAW_CUSTOM` along a direct path (raw
+  data that reaches us is pushed as `RAW_DATA`), and `SEND_RAW_PACKET` queues
+  a packet the app built.
 - **Signing**: `SIGN_START`, `SIGN_DATA` and `SIGN_FINISH` sign up to 8 KiB
   with the node's key through the `Sign` callback.
 - **Control data**: `SEND_CONTROL_DATA` sends app control data zero-hop, and

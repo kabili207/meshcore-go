@@ -373,3 +373,80 @@ func TestPathDiscoveryCmdAndPush(t *testing.T) {
 		t.Errorf("pushed %x, want %x", frames, want)
 	}
 }
+
+type rawDataCall struct {
+	pathLen    uint8
+	path, data []byte
+}
+
+// Firmware CMD_SEND_RAW_DATA: [cmd][path_len][path][data >= 4 bytes], direct
+// only.
+func TestSendRawDataCmd(t *testing.T) {
+	var calls []rawDataCall
+	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
+	s := NewServer(Config{
+		Node: node,
+		SendRawData: func(_ context.Context, pathLen uint8, path, data []byte) error {
+			calls = append(calls, rawDataCall{pathLen, bytes.Clone(path), bytes.Clone(data)})
+			return nil
+		},
+	})
+	resp := collectResponses(t, s, bytes.Join([][]byte{
+		cmd(serial.CmdSendRawData, 0x41, 0xA1, 0xA2, 1, 2, 3, 4), // one 2-byte hop
+		cmd(serial.CmdSendRawData, 0xFF, 1, 2, 3, 4),             // flood
+		cmd(serial.CmdSendRawData, 0x01, 0xA1, 1, 2, 3),          // 3 bytes of data
+	}, nil))
+	want := [][]byte{serial.EncodeOK(), serial.EncodeErr(serial.ErrCodeUnsupportedCmd), serial.EncodeErr(serial.ErrCodeIllegalArg)}
+	for i := range want {
+		if !bytes.Equal(resp[i], want[i]) {
+			t.Errorf("reply %d = %x, want %x", i, resp[i], want[i])
+		}
+	}
+	if len(calls) != 1 || calls[0].pathLen != 0x41 || !bytes.Equal(calls[0].path, []byte{0xA1, 0xA2}) ||
+		!bytes.Equal(calls[0].data, []byte{1, 2, 3, 4}) {
+		t.Errorf("calls = %+v", calls)
+	}
+}
+
+func TestSendRawPacketCmd(t *testing.T) {
+	var got *codec.Packet
+	var gotPrio uint8
+	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
+	s := NewServer(Config{
+		Node: node,
+		SendRawPacket: func(_ context.Context, pkt *codec.Packet, prio uint8) error {
+			got, gotPrio = pkt, prio
+			return nil
+		},
+	})
+	raw := codec.NewPacket(codec.PayloadTypeRawCustom, codec.RouteTypeFlood, []byte{9, 9, 9}).WriteTo()
+	badVer := bytes.Clone(raw)
+	badVer[0] |= 1 << codec.PHVerShift
+	resp := collectResponses(t, s, bytes.Join([][]byte{
+		cmd(append([]byte{serial.CmdSendRawPacket, 2}, raw...)...),
+		cmd(append([]byte{serial.CmdSendRawPacket, 2}, badVer...)...),
+	}, nil))
+	if !bytes.Equal(resp[0], serial.EncodeOK()) || got == nil || gotPrio != 2 ||
+		got.PayloadType() != codec.PayloadTypeRawCustom || !bytes.Equal(got.Payload, []byte{9, 9, 9}) {
+		t.Errorf("valid packet: reply %x, got %+v prio %d", resp[0], got, gotPrio)
+	}
+	if !bytes.Equal(resp[1], serial.EncodeErr(serial.ErrCodeIllegalArg)) {
+		t.Errorf("version 2 packet: reply %x, want ILLEGAL_ARG", resp[1])
+	}
+}
+
+func TestRawDataPush(t *testing.T) {
+	s, _ := newTestServer()
+	var out bytes.Buffer
+	s.addSession(&session{srv: s, w: &out, ctx: context.Background()})
+	direct := codec.NewPacket(codec.PayloadTypeRawCustom, codec.RouteTypeDirect, []byte{5, 6, 7, 8})
+	direct.SNR = -4
+	flood := codec.NewPacket(codec.PayloadTypeRawCustom, codec.RouteTypeFlood, []byte{1, 1, 1, 1})
+	for _, p := range []*codec.Packet{direct, flood} {
+		s.handleEvent(&event.PacketReceived{Event: event.Event{RawPacket: p}})
+	}
+	want := []byte{serial.PushCodeRawData, 0xFC, 0, 0xFF, 5, 6, 7, 8}
+	if frames := decodeFrames(&out); len(frames) != 1 || !bytes.Equal(frames[0], want) {
+		t.Errorf("pushed %x, want only %x", frames, want)
+	}
+}
