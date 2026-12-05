@@ -8,6 +8,7 @@ import (
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/codec/serial"
 	"github.com/kabili207/meshcore-go/core/crypto"
+	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/device/event"
 )
 
@@ -82,5 +83,36 @@ func TestOfflineQueueCap(t *testing.T) {
 	}
 	if got := string(msgs[len(msgs)-1][13:]); got != "evicts c1" {
 		t.Errorf("last message = %q, want %q", got, "evicts c1")
+	}
+}
+
+// Firmware CMD_GET_ADVERT_PATH answers from the inbound paths of recent
+// adverts, matched on the first 7 bytes of the key.
+func TestGetAdvertPath(t *testing.T) {
+	s, handler := newQueueServer()
+	var id core.MeshCoreID
+	id[0], id[6] = 0x51, 0x52
+
+	advert := func(pathLen uint8, path ...byte) {
+		handler(&event.AdvertReceived{
+			Event:   event.Event{RawPacket: &codec.Packet{PathLen: pathLen, Path: path}},
+			Contact: &contact.ContactInfo{ID: id},
+			IsNew:   true,
+		})
+	}
+	advert(2, 0xA1, 0xA2)
+	advert(0x41, 0xB1, 0xB2) // re-heard over one 2-byte hop: replaces the entry
+
+	resp := collectResponses(t, s, cmd(append([]byte{serial.CmdGetAdvertPath, 0}, id[:]...)...))
+	got := resp[0]
+	if got[0] != serial.RespCodeAdvertPath || len(got) != 8 || got[5] != 0x41 || got[6] != 0xB1 || got[7] != 0xB2 {
+		t.Errorf("ADVERT_PATH = %x", got)
+	}
+
+	other := id
+	other[6] = 0
+	resp = collectResponses(t, s, cmd(append([]byte{serial.CmdGetAdvertPath, 0}, other[:]...)...))
+	if resp[0][0] != serial.RespCodeErr || resp[0][1] != serial.ErrCodeNotFound {
+		t.Errorf("unknown node: %x, want NOT_FOUND", resp[0])
 	}
 }

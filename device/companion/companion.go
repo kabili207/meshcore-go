@@ -312,6 +312,8 @@ type Server struct {
 
 	ackCounter atomic.Uint32 // per-send correlation token for SENT/SEND_CONFIRMED
 
+	advertPaths []advertPath // recently heard adverts, for GET_ADVERT_PATH
+
 	msgMu    sync.Mutex            // guards queue and sessions
 	queue    []queuedMessage       // offline incoming-message queue
 	sessions map[*session]struct{} // currently connected apps
@@ -721,8 +723,7 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 		return s.setAutoaddConfig(ss, payload)
 
 	case serial.CmdGetAdvertPath:
-		// No inbound advert-path cache is kept, so no path is known.
-		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+		return s.getAdvertPath(ss, payload)
 
 	case serial.CmdSyncNextMessage:
 		return s.sendNextMessage(ss)
@@ -1220,6 +1221,7 @@ func (s *Server) handleEvent(evt any) {
 		s.enqueueChannel(e)
 	case *event.AdvertReceived:
 		s.pushAdvert(e)
+		s.recordAdvertPath(e)
 	case *event.LoginResponse:
 		s.pushLoginSuccess(e)
 	case *event.LoginFailed:
@@ -1426,6 +1428,73 @@ func (s *Server) pushAdvert(e *event.AdvertReceived) {
 	} else {
 		s.pushToSessions(serial.EncodeAdvert([32]byte(e.Contact.ID)))
 	}
+}
+
+// advertPath is the route an advert took to reach us (firmware AdvertPath).
+type advertPath struct {
+	prefix  [7]byte
+	recvTS  uint32
+	pathLen uint8
+	path    []byte
+}
+
+// advertPathTableSize is firmware's ADVERT_PATH_TABLE_SIZE.
+const advertPathTableSize = 16
+
+// recordAdvertPath caches the inbound path of an advert, replacing the entry
+// for the same node or else the oldest (firmware onDiscoveredContact).
+func (s *Server) recordAdvertPath(e *event.AdvertReceived) {
+	if e.Contact == nil || e.RawPacket == nil {
+		return
+	}
+	ap := advertPath{
+		recvTS:  s.node.Clock().GetCurrentTime(),
+		pathLen: e.RawPacket.PathLen,
+		path:    slices.Clone(e.RawPacket.Path),
+	}
+	copy(ap.prefix[:], e.Contact.ID[:])
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := slices.IndexFunc(s.advertPaths, func(p advertPath) bool { return p.prefix == ap.prefix }); i >= 0 {
+		s.advertPaths[i] = ap
+		return
+	}
+	if len(s.advertPaths) < advertPathTableSize {
+		s.advertPaths = append(s.advertPaths, ap)
+		return
+	}
+	oldest := 0
+	for i, p := range s.advertPaths {
+		if p.recvTS < s.advertPaths[oldest].recvTS {
+			oldest = i
+		}
+	}
+	s.advertPaths[oldest] = ap
+}
+
+// getAdvertPath handles CMD_GET_ADVERT_PATH: [cmd][reserved][pubkey 32]. It
+// replies [RESP_CODE_ADVERT_PATH][recv_ts u32][path_len][path].
+func (s *Server) getAdvertPath(ss *session, payload []byte) error {
+	if len(payload) < 2+32 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	var prefix [7]byte
+	copy(prefix[:], payload[2:])
+	s.mu.RLock()
+	i := slices.IndexFunc(s.advertPaths, func(p advertPath) bool { return p.prefix == prefix })
+	var ap advertPath
+	if i >= 0 {
+		ap = s.advertPaths[i]
+	}
+	s.mu.RUnlock()
+	if i < 0 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+	}
+	b := []byte{serial.RespCodeAdvertPath}
+	b = binary.LittleEndian.AppendUint32(b, ap.recvTS)
+	b = append(b, ap.pathLen)
+	return ss.send(append(b, ap.path...))
 }
 
 // NotifyContactDeleted emits PUSH_CODE_CONTACT_DELETED. Wire it to the contact
