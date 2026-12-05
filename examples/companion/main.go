@@ -169,15 +169,29 @@ func run() error {
 			RadioCR:      uint8(*cr),
 		},
 		Events: func(h func(evt any)) { comp.OnEvent(h) },
-		SendDM: func(ctx context.Context, to core.MeshCoreID, text string, txtType, attempt uint8, onAck func()) (bool, error) {
-			ct := comp.Base().Contacts().GetByPubKey(to)
-			flood := ct == nil || !ct.HasDirectPath()
-			err := comp.SendText(ctx, to, text,
-				node.WithTxtType(txtType), node.WithAttempt(attempt), node.WithOnACK(onAck))
-			return flood, err
+		SendMessage: func(_ context.Context, to core.MeshCoreID, req companion.MessageRequest) (companion.MessageResult, error) {
+			res, err := comp.SendMessage(to, req.Text, node.MessageOptions{
+				TxtType:   req.TxtType,
+				Timestamp: req.Timestamp,
+				Attempt:   req.Attempt,
+				OnACK:     req.OnACK,
+			})
+			return companion.MessageResult(res), err
 		},
-		SendChannel: func(_ context.Context, channelKey []byte, text string) error {
-			return comp.SendChannelText(channelKey, text)
+		SendChannelMessage: func(_ context.Context, channelKey []byte, senderName, text string, timestamp uint32) error {
+			return comp.SendChannelMessage(channelKey, senderName, text, node.GroupSendOptions{Timestamp: timestamp})
+		},
+		ApplySettings: func(st companion.Settings) {
+			r := comp.Base().Router
+			r.SetPathHashMode(st.PathHashMode)
+			r.SetRadio(router.RadioParams{
+				BandwidthKHz:    float64(st.RadioBwHz) / 1000,
+				SpreadingFactor: st.RadioSF,
+				CodingRate:      st.RadioCR,
+			})
+			comp.Base().SetExtraAckTransmits(int(st.MultiAcks))
+			policy := node.AutoAddPolicy(st.AutoAddPolicy())
+			comp.SetAutoAddPolicy(&policy)
 		},
 		SendLogin: func(_ context.Context, to core.MeshCoreID, password string) error {
 			_, err := comp.SendLogin(to, password)

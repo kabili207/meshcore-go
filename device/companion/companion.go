@@ -30,6 +30,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/clock"
@@ -114,6 +115,24 @@ type Config struct {
 	// Without it, CMD_SEND_CHANNEL_TXT_MSG returns an error.
 	SendChannel func(ctx context.Context, channelKey []byte, text string) error
 
+	// SendMessage, if set, sends CMD_SEND_TXT_MSG the way firmware's
+	// sendMessage does, and takes precedence over SendDM. The app's SENT reply
+	// then carries the real ACK hash and timeout. CompanionNode.SendMessage
+	// fits with a small adapter.
+	SendMessage func(ctx context.Context, to core.MeshCoreID, req MessageRequest) (MessageResult, error)
+
+	// SendChannelMessage, if set, sends CMD_SEND_CHANNEL_TXT_MSG as
+	// "<senderName>: <text>" with the app's timestamp, and takes precedence
+	// over SendChannel. CompanionNode.SendChannelMessage fits with a small
+	// adapter. Through SendChannel, the server adds the name itself.
+	SendChannelMessage func(ctx context.Context, channelKey []byte, senderName, text string, timestamp uint32) error
+
+	// ApplySettings, if set, is called with the current settings once in
+	// NewServer and again whenever the app changes one, so the node can apply
+	// the radio, path hash mode, multi-ACK and auto-add settings. It runs with
+	// the server's lock held and must not call back into the Server.
+	ApplySettings func(Settings)
+
 	// SendLogin, if set, sends a login request to a remote repeater or room
 	// server (for remote admin). The login result arrives asynchronously as an
 	// event.LoginResponse, which the server pushes as LOGIN_SUCCESS. Without it,
@@ -190,6 +209,28 @@ type Config struct {
 	Logger *slog.Logger
 }
 
+// MessageRequest is a direct message the app asked to send.
+type MessageRequest struct {
+	Text    string
+	TxtType uint8
+	Attempt uint8
+
+	// Timestamp is the app's timestamp, the same on every retry of a message.
+	Timestamp uint32
+
+	// OnACK is called when the recipient acknowledges a plain message.
+	OnACK func()
+}
+
+// MessageResult describes a sent direct message, as returned in SENT.
+type MessageResult struct {
+	// ExpectedACK is the ACK hash the recipient will reply with, or zero when
+	// no ACK is expected (CLI messages).
+	ExpectedACK uint32
+	Flood       bool
+	EstTimeout  time.Duration
+}
+
 // Stats provides device statistics for GET_STATS. Any field the node does not
 // track may be left zero; the server fills in battery and uptime itself.
 type Stats struct {
@@ -214,6 +255,9 @@ type Server struct {
 	id            Identity
 	sendDM        func(ctx context.Context, to core.MeshCoreID, text string, txtType, attempt uint8, onAck func()) (bool, error)
 	sendChannel   func(ctx context.Context, channelKey []byte, text string) error
+	sendMessage   func(ctx context.Context, to core.MeshCoreID, req MessageRequest) (MessageResult, error)
+	sendChanMsg   func(ctx context.Context, channelKey []byte, senderName, text string, timestamp uint32) error
+	applySettings func(Settings)
 	sendLogin     func(ctx context.Context, to core.MeshCoreID, password string) error
 	sendStatus    func(ctx context.Context, to core.MeshCoreID) error
 	sendTelemetry func(ctx context.Context, to core.MeshCoreID) (uint32, error)
@@ -252,6 +296,11 @@ type Server struct {
 
 	autoaddConfig  uint8 // CMD_SET/GET_AUTOADD_CONFIG
 	autoaddMaxHops uint8
+
+	pathHashMode   uint8 // CMD_SET_PATH_HASH_MODE
+	multiAcks      uint8 // CMD_SET_OTHER_PARAMS
+	manualAdd      uint8
+	telemetryModes uint8
 
 	// Flood scope state, as firmware's send_scope, send_unscoped and
 	// default_scope. See floodScopeLocked.
@@ -350,6 +399,9 @@ func NewServer(cfg Config) *Server {
 		id:            id,
 		sendDM:        cfg.SendDM,
 		sendChannel:   cfg.SendChannel,
+		sendMessage:   cfg.SendMessage,
+		sendChanMsg:   cfg.SendChannelMessage,
+		applySettings: cfg.ApplySettings,
 		sendLogin:     cfg.SendLogin,
 		sendStatus:    cfg.SendStatus,
 		sendTelemetry: cfg.SendTelemetry,
@@ -377,6 +429,9 @@ func NewServer(cfg Config) *Server {
 		cliReplyDelay: cli.ReplyDelay,
 	}
 	s.restore()
+	s.mu.Lock()
+	s.applySettingsToNodeLocked()
+	s.mu.Unlock()
 	if cfg.Events != nil {
 		cfg.Events(s.handleEvent)
 	}
@@ -685,15 +740,10 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 		return s.setAdvertLatLon(ss, payload)
 
 	case serial.CmdSetOtherParams:
-		// Only the advert location policy (byte 3) is kept. The other
-		// preferences are accepted and dropped.
-		if len(payload) >= 4 {
-			s.mu.Lock()
-			s.advLocPolicy = payload[3]
-			s.saveSettingsLocked()
-			s.mu.Unlock()
-		}
-		return ss.send(serial.EncodeOK())
+		return s.setOtherParams(ss, payload)
+
+	case serial.CmdSetPathHashMode:
+		return s.setPathHashMode(ss, payload)
 
 	default:
 		// Log the opcode so a real client's command sequence reveals what to
@@ -704,24 +754,65 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 	}
 }
 
+// setOtherParams handles CMD_SET_OTHER_PARAMS:
+// [cmd][manual_add][telemetry_modes][adv_loc_policy][multi_acks], where each
+// field after manual_add is optional.
+func (s *Server) setOtherParams(ss *session, payload []byte) error {
+	if len(payload) < 2 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	s.mu.Lock()
+	s.manualAdd = payload[1]
+	if len(payload) >= 3 {
+		s.telemetryModes = payload[2] & 0x3F
+	}
+	if len(payload) >= 4 {
+		s.advLocPolicy = payload[3]
+	}
+	if len(payload) >= 5 {
+		s.multiAcks = payload[4]
+	}
+	s.settingsChangedLocked()
+	s.mu.Unlock()
+	return ss.send(serial.EncodeOK())
+}
+
+// setPathHashMode handles CMD_SET_PATH_HASH_MODE: [cmd][0][mode].
+func (s *Server) setPathHashMode(ss *session, payload []byte) error {
+	if len(payload) < 3 || payload[1] != 0 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	if payload[2] >= 3 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	s.mu.Lock()
+	s.pathHashMode = payload[2]
+	s.settingsChangedLocked()
+	s.mu.Unlock()
+	return ss.send(serial.EncodeOK())
+}
+
 // selfInfo builds the SELF_INFO reply from the node's key and the current
 // (mutable) identity: name and radio params may have been changed by SET_*
 // commands since construction.
 func (s *Server) selfInfo() []byte {
 	s.mu.RLock()
 	si := &serial.SelfInfo{
-		AdvType:      s.id.AdvType,
-		TxPower:      s.txPower,
-		MaxTxPower:   s.id.MaxTxPower,
-		PublicKey:    s.node.PublicKey(),
-		AdvLat:       s.advLat,
-		AdvLon:       s.advLon,
-		AdvLocPolicy: s.advLocPolicy,
-		RadioFreq:    s.radioFreqKHz,
-		RadioBw:      s.radioBwHz,
-		RadioSf:      s.radioSF,
-		RadioCr:      s.radioCR,
-		Name:         s.name,
+		AdvType:           s.id.AdvType,
+		TxPower:           s.txPower,
+		MaxTxPower:        s.id.MaxTxPower,
+		PublicKey:         s.node.PublicKey(),
+		AdvLat:            s.advLat,
+		AdvLon:            s.advLon,
+		AdvLocPolicy:      s.advLocPolicy,
+		MultiAcks:         s.multiAcks,
+		TelemetryMode:     s.telemetryModes,
+		ManualAddContacts: s.manualAdd,
+		RadioFreq:         s.radioFreqKHz,
+		RadioBw:           s.radioBwHz,
+		RadioSf:           s.radioSF,
+		RadioCr:           s.radioCR,
+		Name:              s.name,
 	}
 	s.mu.RUnlock()
 	return si.Encode()
@@ -939,6 +1030,9 @@ func (s *Server) channelIndexForKey(key []byte) (uint8, bool) {
 // through the node, reply RESP_CODE_SENT, and push PUSH_CODE_SEND_CONFIRMED when
 // the recipient acknowledges.
 func (s *Server) sendTextMsg(ss *session, payload []byte) error {
+	if s.sendMessage != nil {
+		return s.sendTextMsgV2(ss, payload)
+	}
 	if s.sendDM == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
 	}
@@ -996,11 +1090,60 @@ func (s *Server) sendTextMsg(ss *session, payload []byte) error {
 	return ss.send(serial.EncodeSent(sentType, token, estTimeout))
 }
 
+// sendTextMsgV2 handles CMD_SEND_TXT_MSG through Config.SendMessage, which
+// reports the real ACK hash and timeout (firmware MyMesh CMD_SEND_TXT_MSG).
+func (s *Server) sendTextMsgV2(ss *session, payload []byte) error {
+	req, err := serial.ParseSendTxtMsg(payload)
+	if err != nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	ct := s.resolveContact(req.DestPrefix)
+	if ct == nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+	}
+	switch req.TxtType {
+	case serial.TxtTypePlain, serial.TxtTypeCLI, serial.TxtTypeCLICommand:
+	default:
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+
+	// The ACK can arrive before SendMessage returns the hash it is matched by.
+	var expected atomic.Uint32
+	ready := make(chan struct{})
+	start := time.Now()
+	res, err := s.sendMessage(ss.ctx, ct.ID, MessageRequest{
+		Text:      req.Text,
+		TxtType:   req.TxtType,
+		Attempt:   req.Attempt,
+		Timestamp: req.SenderTS,
+		OnACK: func() {
+			<-ready
+			if ack := expected.Load(); ack != 0 {
+				_ = ss.send(serial.EncodeSendConfirmed(ack, uint32(time.Since(start).Milliseconds())))
+			}
+		},
+	})
+	if err == nil {
+		expected.Store(res.ExpectedACK)
+	}
+	close(ready)
+	if err != nil {
+		s.log.Warn("send failed", "to", ct.ID.String(), "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+
+	sentType := uint8(serial.SentTypeDirect)
+	if res.Flood {
+		sentType = serial.SentTypeFlood
+	}
+	return ss.send(serial.EncodeSent(sentType, res.ExpectedACK, uint32(res.EstTimeout.Milliseconds())))
+}
+
 // sendChannelMsg handles CMD_SEND_CHANNEL_TXT_MSG. Unlike a direct message, the
 // firmware replies with RESP_CODE_OK (not RESP_CODE_SENT) and there is no
 // delivery confirmation: group messages are unacknowledged broadcasts.
 func (s *Server) sendChannelMsg(ss *session, payload []byte) error {
-	if s.sendChannel == nil {
+	if s.sendChannel == nil && s.sendChanMsg == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
 	}
 	req, err := serial.ParseSendChannelTxtMsg(payload)
@@ -1014,7 +1157,14 @@ func (s *Server) sendChannelMsg(ss *session, payload []byte) error {
 	if key == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
 	}
-	if err := s.sendChannel(ss.ctx, key, req.Text); err != nil {
+	name := s.Name()
+	if s.sendChanMsg != nil {
+		err = s.sendChanMsg(ss.ctx, key, name, req.Text, req.SenderTS)
+	} else {
+		prefix := name + ": "
+		err = s.sendChannel(ss.ctx, key, prefix+truncateUTF8(req.Text, codec.MaxTextLen-len(prefix)))
+	}
+	if err != nil {
 		s.log.Warn("channel send failed", "channel", req.ChannelIdx, "error", err)
 		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
 	}
@@ -1085,6 +1235,12 @@ func (s *Server) handleEvent(evt any) {
 		s.pushToSessions(serial.EncodeBinaryResponse(e.Tag, e.Content))
 	case *event.TraceReceived:
 		s.pushTraceData(e)
+	case *event.ContactPathUpdated:
+		if e.Contact != nil {
+			s.NotifyPathUpdated(e.Contact.ID)
+		}
+	case *event.ContactsFull:
+		s.NotifyContactsFull()
 	}
 }
 
@@ -1278,13 +1434,13 @@ func (s *Server) NotifyContactDeleted(id core.MeshCoreID) {
 }
 
 // NotifyPathUpdated emits PUSH_CODE_PATH_UPDATED for a contact whose route
-// changed. meshcore-go has no dedicated path-changed signal, so wire this from
-// your own if you have one.
+// changed. The server calls it for event.ContactPathUpdated.
 func (s *Server) NotifyPathUpdated(id core.MeshCoreID) {
 	s.pushToSessions(serial.EncodePathUpdated([32]byte(id)))
 }
 
-// NotifyContactsFull emits PUSH_CODE_CONTACTS_FULL when the contact table is full.
+// NotifyContactsFull emits PUSH_CODE_CONTACTS_FULL when the contact table is
+// full. The server calls it for event.ContactsFull.
 func (s *Server) NotifyContactsFull() {
 	s.pushToSessions(serial.EncodeContactsFull())
 }
@@ -1406,6 +1562,9 @@ func (s *Server) deviceInfo() []byte {
 		Manufacturer:     s.id.Manufacturer,
 		FirmwareVersion:  s.id.FirmwareVersion,
 	}
+	s.mu.RLock()
+	di.PathHashMode = s.pathHashMode
+	s.mu.RUnlock()
 	return di.Encode()
 }
 
@@ -1555,7 +1714,7 @@ func (s *Server) setRadioParams(ss *session, payload []byte) error {
 	}
 	s.mu.Lock()
 	s.radioFreqKHz, s.radioBwHz, s.radioSF, s.radioCR = rp.Freq, rp.Bw, rp.SF, rp.CR
-	s.saveSettingsLocked()
+	s.settingsChangedLocked()
 	s.mu.Unlock()
 	return ss.send(serial.EncodeOK())
 }
@@ -1616,7 +1775,7 @@ func (s *Server) setAutoaddConfig(ss *session, payload []byte) error {
 	if hasHops {
 		s.autoaddMaxHops = hops
 	}
-	s.saveSettingsLocked()
+	s.settingsChangedLocked()
 	s.mu.Unlock()
 	return ss.send(serial.EncodeOK())
 }
@@ -1716,4 +1875,18 @@ func contactToWire(c *contact.ContactInfo) *serial.Contact {
 // degToFixed converts degrees to the firmware's fixed-point degrees x1e6.
 func degToFixed(deg float64) int32 {
 	return int32(math.Round(deg * 1e6))
+}
+
+// truncateUTF8 cuts s to at most n bytes without splitting a character.
+func truncateUTF8(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

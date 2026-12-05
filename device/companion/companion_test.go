@@ -445,7 +445,8 @@ func TestSendChannelMsg(t *testing.T) {
 	var gotText string
 	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
 	s := NewServer(Config{
-		Node: node,
+		Node:     node,
+		Identity: Identity{Name: "meshy"},
 		SendChannel: func(_ context.Context, key []byte, text string) error {
 			gotKey, gotText = key, text
 			return nil
@@ -459,7 +460,9 @@ func TestSendChannelMsg(t *testing.T) {
 		t.Fatalf("expected OK, got %x", resp[0])
 	}
 	// Index 0 resolves to the Public channel key.
-	if !bytes.Equal(gotKey, crypto.DefaultChannelKey) || gotText != "hi" {
+	// Through SendChannel the server adds the sender name, as firmware's
+	// sendGroupMessage does.
+	if !bytes.Equal(gotKey, crypto.DefaultChannelKey) || gotText != "meshy: hi" {
 		t.Errorf("SendChannel got key=%x text=%q", gotKey, gotText)
 	}
 }
