@@ -1,6 +1,8 @@
 package companion
 
 import (
+	"bytes"
+	"context"
 	"testing"
 
 	"github.com/kabili207/meshcore-go/core"
@@ -114,5 +116,55 @@ func TestGetAdvertPath(t *testing.T) {
 	resp = collectResponses(t, s, cmd(append([]byte{serial.CmdGetAdvertPath, 0}, other[:]...)...))
 	if resp[0][0] != serial.RespCodeErr || resp[0][1] != serial.ErrCodeNotFound {
 		t.Errorf("unknown node: %x, want NOT_FOUND", resp[0])
+	}
+}
+
+// Firmware onChannelDataRecv queues RESP_CODE_CHANNEL_DATA_RECV, and a full
+// queue does not evict datagrams to make room.
+func TestChannelDataQueued(t *testing.T) {
+	s, handler := newQueueServer()
+	handler(&event.GroupDataReceived{
+		Event:      event.Event{RawPacket: &codec.Packet{PathLen: 3, SNR: -8}},
+		ChannelKey: crypto.DefaultChannelKey,
+		DataType:   0x1234,
+		Data:       []byte{9, 8, 7},
+	})
+	msgs := drain(t, s)
+	want := []byte{serial.RespCodeChannelDataRecv, 0xF8, 0, 0, 0, 3, 0x34, 0x12, 3, 9, 8, 7}
+	if len(msgs) != 1 || !bytes.Equal(msgs[0], want) {
+		t.Errorf("queued %x, want %x", msgs, want)
+	}
+}
+
+func TestSendChannelData(t *testing.T) {
+	var gotKey, gotData []byte
+	var gotType uint16
+	node := &fakeNode{clk: clock.New(), contacts: &stubStore{}}
+	s := NewServer(Config{
+		Node: node,
+		SendChannelData: func(_ context.Context, key []byte, dataType uint16, data []byte) error {
+			gotKey, gotType, gotData = key, dataType, bytes.Clone(data)
+			return nil
+		},
+	})
+	tests := []struct {
+		name string
+		cmd  []byte
+		want []byte
+	}{
+		{"flood", []byte{serial.CmdSendChannelData, 0, 0xFF, 0x34, 0x12, 1, 2}, serial.EncodeOK()},
+		{"direct path", []byte{serial.CmdSendChannelData, 0, 1, 0xAA, 0x34, 0x12}, serial.EncodeErr(serial.ErrCodeUnsupportedCmd)},
+		{"reserved type", []byte{serial.CmdSendChannelData, 0, 0xFF, 0, 0}, serial.EncodeErr(serial.ErrCodeIllegalArg)},
+		{"no channel", []byte{serial.CmdSendChannelData, 5, 0xFF, 1, 0}, serial.EncodeErr(serial.ErrCodeNotFound)},
+		{"short", []byte{serial.CmdSendChannelData, 0, 0xFF}, serial.EncodeErr(serial.ErrCodeIllegalArg)},
+	}
+	for _, tt := range tests {
+		resp := collectResponses(t, s, cmd(tt.cmd...))
+		if !bytes.Equal(resp[0], tt.want) {
+			t.Errorf("%s: got %x, want %x", tt.name, resp[0], tt.want)
+		}
+	}
+	if !bytes.Equal(gotKey, crypto.DefaultChannelKey) || gotType != 0x1234 || !bytes.Equal(gotData, []byte{1, 2}) {
+		t.Errorf("sent key=%x type=%#x data=%x", gotKey, gotType, gotData)
 	}
 }

@@ -128,6 +128,11 @@ type Config struct {
 	// adapter. Through SendChannel, the server adds the name itself.
 	SendChannelMessage func(ctx context.Context, channelKey []byte, senderName, text string, timestamp uint32) error
 
+	// SendChannelData, if set, floods a binary datagram on a group channel for
+	// CMD_SEND_CHANNEL_DATA. BaseNode.SendGroupData fits with a small adapter.
+	// Without it, the command is unsupported.
+	SendChannelData func(ctx context.Context, channelKey []byte, dataType uint16, data []byte) error
+
 	// ApplySettings, if set, is called with the current settings once in
 	// NewServer and again whenever the app changes one, so the node can apply
 	// the radio, path hash mode, multi-ACK and auto-add settings. It runs with
@@ -259,6 +264,7 @@ type Server struct {
 	sendMessage   func(ctx context.Context, to core.MeshCoreID, req MessageRequest) (MessageResult, error)
 	sendChanMsg   func(ctx context.Context, channelKey []byte, senderName, text string, timestamp uint32) error
 	applySettings func(Settings)
+	sendChanData  func(ctx context.Context, channelKey []byte, dataType uint16, data []byte) error
 	sendLogin     func(ctx context.Context, to core.MeshCoreID, password string) error
 	sendStatus    func(ctx context.Context, to core.MeshCoreID) error
 	sendTelemetry func(ctx context.Context, to core.MeshCoreID) (uint32, error)
@@ -341,7 +347,10 @@ func (c channelEntry) active() bool {
 // is either a direct message (senderPrefix set) or a channel message (isChannel
 // with channelIdx set).
 type queuedMessage struct {
-	isChannel    bool
+	isChannel    bool // channel text, which firmware drops first when full
+	isData       bool // channel datagram, with channelIdx, dataType and data
+	dataType     uint16
+	data         []byte
 	senderPrefix [6]byte
 	channelIdx   uint8
 	pathLen      uint8
@@ -405,6 +414,7 @@ func NewServer(cfg Config) *Server {
 		sendMessage:   cfg.SendMessage,
 		sendChanMsg:   cfg.SendChannelMessage,
 		applySettings: cfg.ApplySettings,
+		sendChanData:  cfg.SendChannelData,
 		sendLogin:     cfg.SendLogin,
 		sendStatus:    cfg.SendStatus,
 		sendTelemetry: cfg.SendTelemetry,
@@ -747,6 +757,9 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 
 	case serial.CmdSetPathHashMode:
 		return s.setPathHashMode(ss, payload)
+
+	case serial.CmdSendChannelData:
+		return s.sendChannelData(ss, payload)
 
 	case serial.CmdExportPrivateKey:
 		return ss.send([]byte{serial.RespCodeDisabled})
@@ -1219,7 +1232,9 @@ func (s *Server) sendNextMessage(ss *session) error {
 
 	v3 := ss.appTargetVer >= 3
 	var frame []byte
-	if qm.isChannel {
+	if qm.isData {
+		frame = encodeChannelDataRecv(qm)
+	} else if qm.isChannel {
 		frame = serial.EncodeChannelMsgRecv(v3, qm.snr, qm.channelIdx, qm.pathLen, qm.txtType, qm.senderTS, qm.text)
 	} else {
 		frame = serial.EncodeContactMsgRecv(v3, qm.snr, qm.senderPrefix[:], qm.pathLen, qm.txtType, qm.senderTS, qm.text)
@@ -1237,6 +1252,8 @@ func (s *Server) handleEvent(evt any) {
 		}
 	case *event.GroupTextReceived:
 		s.enqueueChannel(e)
+	case *event.GroupDataReceived:
+		s.enqueueChannelData(e)
 	case *event.AdvertReceived:
 		s.pushAdvert(e)
 		s.recordAdvertPath(e)
@@ -1570,6 +1587,65 @@ func (s *Server) enqueueChannel(e *event.GroupTextReceived) {
 		snr:        snr,
 		text:       e.Message,
 	})
+}
+
+// enqueueChannelData queues an incoming group datagram as firmware's
+// onChannelDataRecv does, dropping any too large for one frame.
+func (s *Server) enqueueChannelData(e *event.GroupDataReceived) {
+	idx, ok := s.channelIndexForKey(e.ChannelKey)
+	if !ok || len(e.Data) > serial.MaxChannelDataLength {
+		return
+	}
+	pathLen, snr := receivedRoute(e.RawPacket)
+	s.enqueue(queuedMessage{
+		isData:     true,
+		channelIdx: idx,
+		pathLen:    pathLen,
+		snr:        snr,
+		dataType:   e.DataType,
+		data:       e.Data,
+	})
+}
+
+// encodeChannelDataRecv builds RESP_CODE_CHANNEL_DATA_RECV:
+// [code][snr][0][0][channel_idx][path_len][data_type u16][data_len][data].
+func encodeChannelDataRecv(qm queuedMessage) []byte {
+	b := []byte{serial.RespCodeChannelDataRecv, byte(qm.snr), 0, 0, qm.channelIdx, qm.pathLen}
+	b = binary.LittleEndian.AppendUint16(b, qm.dataType)
+	b = append(b, byte(len(qm.data)))
+	return append(b, qm.data...)
+}
+
+// sendChannelData handles CMD_SEND_CHANNEL_DATA:
+// [cmd][channel_idx][path_len][path][data_type u16][data]. Only flood sends
+// (path_len 0xFF) are supported.
+func (s *Server) sendChannelData(ss *session, payload []byte) error {
+	if s.sendChanData == nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	if len(payload) < 4 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	if payload[2] != serial.PathLenUnknown {
+		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+	}
+	if len(payload) < 5 {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	dataType := binary.LittleEndian.Uint16(payload[3:5])
+	data := payload[5:]
+	key := s.channelKey(payload[1])
+	switch {
+	case key == nil:
+		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+	case dataType == 0, len(data) > codec.MaxGroupDataLength: // 0 is DATA_TYPE_RESERVED
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	if err := s.sendChanData(ss.ctx, key, dataType, data); err != nil {
+		s.log.Warn("channel data send failed", "channel", payload[1], "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+	return ss.send(serial.EncodeOK())
 }
 
 // receivedRoute returns the path_len byte and SNR (0.25 dB units) reported for a
