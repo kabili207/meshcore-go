@@ -27,6 +27,7 @@ func TestTrivialReplies(t *testing.T) {
 		{"allowed repeat freq", []byte{serial.CmdGetAllowedRepeatFreq}, []byte{serial.RespAllowedRepeatFreq}},
 		{"has connection", append([]byte{serial.CmdHasConnection}, key...), serial.EncodeErr(serial.ErrCodeNotFound)},
 		{"logout", append([]byte{serial.CmdLogout}, key...), serial.EncodeOK()},
+		{"set custom var", append([]byte{serial.CmdSetCustomVar}, "gps:1"...), serial.EncodeErr(serial.ErrCodeIllegalArg)},
 		{"logout short", []byte{serial.CmdLogout}, serial.EncodeErr(serial.ErrCodeUnsupportedCmd)},
 	}
 	for _, tt := range tests {

@@ -776,6 +776,13 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 		// A software node exposes no sensor settings.
 		return ss.send(serial.EncodeCustomVars(""))
 
+	case serial.CmdSetCustomVar:
+		if len(payload) < 4 {
+			return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+		}
+		// No sensor settings exist to set (firmware SensorManager default).
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+
 	case serial.CmdGetAutoaddConfig:
 		return s.getAutoaddConfig(ss)
 

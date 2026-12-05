@@ -16,10 +16,6 @@ Partly handled:
 - **`CMD_SEND_CHANNEL_DATA`** floods only. A send with an app-supplied path
   returns `ERR_CODE_UNSUPPORTED_CMD`.
 
-Not handled at all (`ERR_CODE_UNSUPPORTED_CMD`), roughly by priority:
-
-- **`CMD_SET_CUSTOM_VAR`.** The getter exists.
-
 Hardware commands (`CMD_REBOOT`, `CMD_FACTORY_RESET`, `CMD_SET_DEVICE_PIN`) stay
 unsupported on purpose.
 
