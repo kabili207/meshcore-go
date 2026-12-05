@@ -1391,14 +1391,10 @@ func (s *Server) sendTelemetryReq(ss *session, payload []byte) error {
 	return ss.send(serial.EncodeSent(serial.SentTypeFlood, tag, 12000))
 }
 
-// lppVoltage is CayenneLPP's voltage type: 2 bytes, 0.01 V, unsigned.
-const lppVoltage = 116
-
 // selfTelemetry is the CayenneLPP reading firmware always reports for itself:
 // battery voltage on the self channel.
 func (s *Server) selfTelemetry() []byte {
-	b := []byte{telemetry.ChannelSelf, lppVoltage}
-	return binary.BigEndian.AppendUint16(b, s.id.BatteryMilliVolts/10)
+	return telemetry.AppendVoltage(nil, telemetry.ChannelSelf, s.id.BatteryMilliVolts)
 }
 
 // pushTelemetryResponse emits PUSH_CODE_TELEMETRY_RESPONSE from a telemetry event.

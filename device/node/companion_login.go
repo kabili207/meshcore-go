@@ -138,6 +138,8 @@ func (n *CompanionNode) onInternalEvent(evt any) {
 				Content: e.Content,
 			})
 		}
+	case *event.RequestReceived:
+		n.answerTelemetryRequest(e)
 	}
 }
 

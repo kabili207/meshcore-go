@@ -15,12 +15,6 @@ Partly handled:
 
 - **`CMD_SEND_CHANNEL_DATA`** floods only. A send with an app-supplied path
   returns `ERR_CODE_UNSUPPORTED_CMD`.
-- **The telemetry modes from `CMD_SET_OTHER_PARAMS` are saved but unused.** The
-  companion never answers a `GET_TELEMETRY_DATA` request from another node: it
-  arrives as `event.RequestReceived`, and neither `device/companion` nor
-  `examples/companion` handles it. Firmware's `onContactRequest` answers with at
-  least the battery voltage, gated per category (base, location, environment)
-  by the telemetry modes and the contact's permission flags.
 
 Not handled at all (`ERR_CODE_UNSUPPORTED_CMD`), roughly by priority:
 

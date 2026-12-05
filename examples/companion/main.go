@@ -44,6 +44,10 @@ import (
 	udptransport "github.com/kabili207/meshcore-go/transport/udp"
 )
 
+// batteryMilliVolts is reported to the app and in telemetry. A software node
+// has no battery, so this is a fixed full-charge value.
+const batteryMilliVolts = 4200
+
 func main() {
 	sloghelper.InitFromEnv()
 
@@ -167,6 +171,8 @@ func run() error {
 			RadioBWkHz:   *bw,
 			RadioSF:      uint8(*sf),
 			RadioCR:      uint8(*cr),
+
+			BatteryMilliVolts: batteryMilliVolts,
 		},
 		Events: func(h func(evt any)) { comp.OnEvent(h) },
 		SendMessage: func(_ context.Context, to core.MeshCoreID, req companion.MessageRequest) (companion.MessageResult, error) {
@@ -195,6 +201,12 @@ func run() error {
 			comp.Base().SetExtraAckTransmits(int(st.MultiAcks))
 			policy := node.AutoAddPolicy(st.AutoAddPolicy())
 			comp.SetAutoAddPolicy(&policy)
+			comp.SetTelemetryPolicy(&node.TelemetryPolicy{
+				Base:              st.TelemetryModes & 3,
+				Location:          st.TelemetryModes >> 2 & 3,
+				Environment:       st.TelemetryModes >> 4 & 3,
+				BatteryMilliVolts: batteryMilliVolts,
+			})
 		},
 		SendLogin: func(_ context.Context, to core.MeshCoreID, password string) error {
 			_, err := comp.SendLogin(to, password)

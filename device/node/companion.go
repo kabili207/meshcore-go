@@ -87,6 +87,7 @@ type CompanionNode struct {
 	advertSched *advert.Scheduler
 	privateKey  ed25519.PrivateKey
 	connections *connection.Manager
+	telemetry   atomic.Pointer[TelemetryPolicy]
 	clk         *clock.Clock
 	log         *slog.Logger
 
