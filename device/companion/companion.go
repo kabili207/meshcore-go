@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1456,6 +1457,11 @@ func (s *Server) enqueueDM(e *event.TextMessageReceived) {
 		text:     e.Message,
 	}
 	copy(qm.senderPrefix[:], e.From[:])
+	// The app reads a signed message's author from the 4 bytes before the
+	// text (firmware onSignedMessageRecv). Room servers post this way.
+	if e.TxtType == codec.TxtTypeSigned && len(e.SenderPubKeyPrefix) == 4 {
+		qm.text = string(e.SenderPubKeyPrefix) + qm.text
+	}
 	s.enqueue(qm)
 }
 
@@ -1492,10 +1498,23 @@ func receivedRoute(pkt *codec.Packet) (pathLen uint8, snr int8) {
 	return pkt.PathLen, pkt.SNR
 }
 
+// offlineQueueSize is firmware's OFFLINE_QUEUE_SIZE.
+const offlineQueueSize = 16
+
 // enqueue appends a message to the offline queue and tickles connected apps.
+// When the queue is full, firmware's addToOfflineQueue makes room by dropping
+// the oldest channel message, and drops the new message if there is none.
 func (s *Server) enqueue(qm queuedMessage) {
 	s.msgMu.Lock()
-	s.queue = append(s.queue, qm)
+	if len(s.queue) >= offlineQueueSize {
+		if i := slices.IndexFunc(s.queue, func(m queuedMessage) bool { return m.isChannel }); i >= 0 {
+			s.queue = append(slices.Delete(s.queue, i, i+1), qm)
+		} else {
+			s.log.Warn("offline queue full, dropping message")
+		}
+	} else {
+		s.queue = append(s.queue, qm)
+	}
 	s.msgMu.Unlock()
 	s.pushToSessions(serial.EncodeMsgWaiting())
 }
