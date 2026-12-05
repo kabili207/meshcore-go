@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kabili207/meshcore-go/core"
@@ -113,6 +114,7 @@ type BaseNode struct {
 	// Configuration
 	autoACK            bool
 	autoUpdateContacts bool
+	autoAdd            atomic.Pointer[AutoAddPolicy] // nil adds every new node
 
 	// reciprocatePath decides whether a flooded PATH gets a reciprocal PATH. Nil
 	// means never, as on firmware repeaters and room servers.

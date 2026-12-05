@@ -83,9 +83,14 @@ func (b *BaseNode) handleAdvert(pkt *codec.Packet, src transport.PacketSource) {
 	}
 
 	if b.autoUpdateContacts {
-		nowTS := b.clock.GetCurrentTime()
-		result := contact.ProcessAdvert(b.contacts, advert, nowTS, true)
-		if result.Rejected {
+		autoAdd := true
+		var opts contact.AdvertOptions
+		if p := b.autoAdd.Load(); p != nil {
+			autoAdd = advert.AppData == nil || p.addsType(advert.AppData.NodeType)
+			opts = contact.AdvertOptions{HopCount: int(pkt.PathInfo().HopCount), MaxAutoAddHops: p.MaxHops}
+		}
+		result := contact.ProcessAdvert(b.contacts, advert, b.clock.GetCurrentTime(), autoAdd, opts)
+		if result.Rejected && !result.NotStored {
 			b.log.Debug("advert rejected", "reason", result.RejectReason)
 			return
 		}
@@ -94,8 +99,12 @@ func (b *BaseNode) handleAdvert(pkt *codec.Packet, src transport.PacketSource) {
 			Event:   b.baseEvent(pkt, src, advertID),
 			Advert:  advert,
 			Contact: result.Contact,
-			IsNew:   result.IsNew,
+			IsNew:   result.IsNew || result.NotStored,
+			Stored:  !result.NotStored,
 		})
+		if result.ContactsFull {
+			b.emitEvent(&event.ContactsFull{Event: b.baseEvent(pkt, src, advertID)})
+		}
 	} else {
 		// Even without auto-update, still emit the event
 		b.emitEvent(&event.AdvertReceived{
