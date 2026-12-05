@@ -88,7 +88,7 @@ type ServerConfig struct {
 	RadioBW    string // bandwidth in kHz (e.g., "250.0")
 	RadioSF    string // spreading factor (e.g., "12")
 	RadioCR    string // coding rate (e.g., "8")
-	RadioModel string // radio identifier (e.g., "MQTT")
+	RadioModel string // Deprecated: no longer reported; "get radio" returns freq,bw,sf,cr as firmware does.
 
 	// AppData is a pointer to the AdvertAppData used by the advert builder.
 	// CLI set commands for name/lat/lon update this directly so subsequent

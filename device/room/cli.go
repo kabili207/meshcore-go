@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
+	"github.com/kabili207/meshcore-go/device/acl"
 	"github.com/kabili207/meshcore-go/device/cli"
 	"github.com/kabili207/meshcore-go/device/router"
 )
@@ -139,8 +141,10 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 		Set: func(v string) error { s.cfg.RadioCR = v; return nil },
 	})
 	d.Key("radio", cli.ConfigKey{
-		Get: func() string { return s.cfg.RadioModel },
-		Set: func(v string) error { s.cfg.RadioModel = v; return nil },
+		Get: func() string {
+			return strings.Join([]string{s.cfg.RadioFreq, s.cfg.RadioBW, s.cfg.RadioSF, s.cfg.RadioCR}, ",")
+		},
+		Set: s.setRadio,
 	})
 	d.Key("guest.password", cli.ConfigKey{
 		Get: func() string { return s.cfg.GuestPassword },
@@ -394,46 +398,63 @@ func (s *Server) cliPassword(args []string) string {
 	return "OK"
 }
 
+// setRadio handles "set radio freq,bw,sf,cr" with firmware's range checks
+// (CommonRadioPrefs::handleCommand).
+func (s *Server) setRadio(v string) error {
+	parts := strings.Split(v, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	if len(parts) == 4 {
+		freq, errF := strconv.ParseFloat(parts[0], 32)
+		bw, errB := strconv.ParseFloat(parts[1], 32)
+		sf, errS := strconv.Atoi(parts[2])
+		cr, errC := strconv.Atoi(parts[3])
+		if errors.Join(errF, errB, errS, errC) == nil &&
+			freq >= 150 && freq <= 2500 && bw >= 7 && bw <= 500 && sf >= 5 && sf <= 12 && cr >= 5 && cr <= 8 {
+			s.cfg.RadioFreq, s.cfg.RadioBW, s.cfg.RadioSF, s.cfg.RadioCR = parts[0], parts[1], parts[2], parts[3]
+			return nil
+		}
+	}
+	return errors.New("invalid radio params")
+}
+
 func (s *Server) cliSetPerm(args []string) string {
-	if len(args) < 2 {
-		return "Error: usage: setperm <pubkey-hex> <permissions>"
+	key, perm, errMsg := acl.ParseSetPerm(args)
+	if errMsg != "" {
+		return errMsg
 	}
 
-	pubKeyHex := args[0]
-	permStr := args[1]
-
-	perm, err := strconv.ParseUint(permStr, 10, 8)
-	if err != nil {
-		return "Error: bad permissions value"
-	}
-
-	// Decode hex public key (may be truncated prefix)
-	pubKeyBytes, err := hex.DecodeString(pubKeyHex)
-	if err != nil {
-		return "ERR: bad pubkey"
-	}
-	if len(pubKeyBytes) == 0 {
-		return "ERR: bad pubkey"
-	}
-
-	// Search for matching client by public key prefix
+	// Firmware ClientACL::applyPermissions: the guest role deletes the client
+	// (a key prefix will do), any other role adds or updates it (full key only).
 	var matched *ClientInfo
 	s.cfg.Clients.ForEach(func(c *ClientInfo) bool {
-		if matchesPubKeyPrefix(c.ID[:], pubKeyBytes) {
+		if matchesPubKeyPrefix(c.ID[:], key) {
 			matched = c
 			return false
 		}
 		return true
 	})
-
-	if matched == nil {
-		return "ERR: client not found"
+	if perm&codec.PermACLRoleMask == codec.PermACLGuest {
+		if matched == nil {
+			return "Err - invalid params"
+		}
+		_ = s.cfg.Clients.RemoveClient(matched.ID)
+		s.log.Info("client removed", "peer", matched.ID.String())
+		return "OK"
 	}
-
-	matched.Permissions = uint8(perm)
-	s.log.Info("permissions updated",
-		"peer", matched.ID.String(),
-		"perms", perm)
+	if len(key) < len(core.MeshCoreID{}) {
+		return "Err - invalid params"
+	}
+	if matched != nil {
+		matched.Permissions = perm
+		_ = s.cfg.Clients.UpdateClient(matched)
+	} else if _, err := s.cfg.Clients.AddClient(&ClientInfo{Client: acl.Client{
+		ID: core.MeshCoreID(key), Permissions: perm, OutPathLen: acl.PathUnknown,
+	}}); err != nil {
+		return "Err - invalid params"
+	}
+	s.log.Info("permissions updated", "peer", core.MeshCoreID(key).String(), "perms", perm)
 	return "OK"
 }
 

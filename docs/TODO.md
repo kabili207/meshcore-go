@@ -46,10 +46,10 @@ unsupported on purpose.
 
 ## Repeater and room server
 
-- **`setperm` can't add a new client by public key** in either role. It only
-  changes existing clients and otherwise answers `ERR: client not found`.
-- **The room server's `get radio` returns the radio model.** Firmware returns
-  `freq,bw,sf,cr`.
+- **The repeater has no `radio`, `freq`, `bw`, `sf` or `cr` CLI keys.** Firmware's
+  `CommonRadioPrefs` gives every role `get`/`set radio freq,bw,sf,cr`. The room
+  server has them. `RepeaterConfig.Radio` holds bandwidth, SF and CR, but not
+  the frequency.
 
 ## Timing
 

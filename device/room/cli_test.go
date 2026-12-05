@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/device/cli"
 )
 
@@ -339,5 +340,55 @@ func TestCLIAdvertCommands(t *testing.T) {
 	}
 	if len(sent) != 2 || !sent[0] || sent[1] {
 		t.Errorf("sent = %v, want [true false]", sent)
+	}
+}
+
+// Firmware ClientACL::applyPermissions, shared by the room server: a full key
+// adds or updates a client, a guest role deletes one by key prefix.
+func TestRoomCLI_SetPerm(t *testing.T) {
+	h := newTestHarness(t)
+	var id core.MeshCoreID
+	for i := range id {
+		id[i] = byte(0x90 + i)
+	}
+	full := hex.EncodeToString(id[:])
+
+	if got := h.server.executeCLI("setperm " + full[:6] + " 3"); got != "Err - invalid params" {
+		t.Errorf("prefix add = %q", got)
+	}
+	if got := h.server.executeCLI("setperm " + full + " 3"); got != "OK" {
+		t.Errorf("full add = %q", got)
+	}
+	if c := h.server.cfg.Clients.GetClient(id); c == nil || c.Permissions != 3 {
+		t.Fatalf("client = %+v, want perms 3", c)
+	}
+	if got := h.server.executeCLI("setperm " + full[:6] + " 0"); got != "OK" {
+		t.Errorf("guest delete = %q", got)
+	}
+	if c := h.server.cfg.Clients.GetClient(id); c != nil {
+		t.Errorf("client still present after guest setperm")
+	}
+}
+
+// Firmware CommonRadioPrefs: "get radio" is freq,bw,sf,cr, and "set radio"
+// range-checks all four.
+func TestRoomCLI_Radio(t *testing.T) {
+	h := newTestHarness(t)
+	if got := h.server.executeCLI("set radio 869.618,62.5,8,5"); got != "OK" {
+		t.Fatalf("set radio = %q", got)
+	}
+	if got := h.server.executeCLI("get radio"); got != "869.618,62.5,8,5" {
+		t.Errorf("get radio = %q", got)
+	}
+	if got := h.server.executeCLI("get sf"); got != "8" {
+		t.Errorf("get sf = %q, want 8", got)
+	}
+	for _, bad := range []string{"100,62.5,8,5", "869.6,62.5,13,5", "869.6,62.5,8", "x,62.5,8,5"} {
+		if got := h.server.executeCLI("set radio " + bad); got != "Error: invalid radio params" {
+			t.Errorf("set radio %s = %q", bad, got)
+		}
+	}
+	if got := h.server.executeCLI("get radio"); got != "869.618,62.5,8,5" {
+		t.Errorf("get radio after bad sets = %q", got)
 	}
 }
