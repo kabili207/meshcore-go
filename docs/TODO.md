@@ -11,6 +11,11 @@ firmware release was analyzed, see [UPGRADE_1.17.md](UPGRADE_1.17.md) and
 
 ## Companion frame protocol
 
+- **`CMD_SHARE_CONTACT`, and `CMD_EXPORT_CONTACT` for a saved contact,** answer
+  `ERR_CODE_NOT_FOUND`. Both resend the contact's last signed advert, which
+  firmware keeps by key (`getBlobByKey`) and meshcore-go doesn't store.
+  Exporting our own advert works.
+
 Hardware commands (`CMD_REBOOT`, `CMD_FACTORY_RESET`, `CMD_SET_DEVICE_PIN`) stay
 unsupported on purpose.
 
