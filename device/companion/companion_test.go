@@ -1330,11 +1330,16 @@ func TestSendTelemetrySelf(t *testing.T) {
 	s := NewServer(Config{Node: &fakeNode{pk: pk, clk: clock.New(), contacts: &stubStore{}}})
 	// Self request: [code] + 3 bytes, len 4.
 	resp := collectResponses(t, s, cmd(serial.CmdSendTelemetryReq, 0, 0, 0))
-	if resp[0][0] != serial.PushCodeTelemetryResponse || len(resp[0]) != 8 {
-		t.Fatalf("expected empty self TelemetryResponse (8 bytes), got %v", resp[0])
+	if resp[0][0] != serial.PushCodeTelemetryResponse || len(resp[0]) != 12 {
+		t.Fatalf("expected self TelemetryResponse (12 bytes), got %v", resp[0])
 	}
 	if !bytes.Equal(resp[0][2:8], pk[:6]) {
 		t.Error("self telemetry prefix should be our own pubkey")
+	}
+	// Firmware always adds the battery voltage: channel 1, LPP voltage (116),
+	// 4.20 V in 0.01 V units.
+	if !bytes.Equal(resp[0][8:], []byte{1, 116, 0x01, 0xA4}) {
+		t.Errorf("self telemetry LPP = %x, want 0174 01a4", resp[0][8:])
 	}
 }
 

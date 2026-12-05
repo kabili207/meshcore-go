@@ -42,6 +42,7 @@ import (
 	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/device/event"
 	"github.com/kabili207/meshcore-go/device/router"
+	"github.com/kabili207/meshcore-go/device/telemetry"
 	"github.com/kabili207/meshcore-go/transport"
 )
 
@@ -1346,7 +1347,7 @@ func (s *Server) pushStatusResponse(e *event.StatusResponse) {
 func (s *Server) sendTelemetryReq(ss *session, payload []byte) error {
 	if len(payload) <= 4 {
 		pk := s.node.PublicKey()
-		return ss.send(serial.EncodeTelemetryResponse(pk[:6], nil))
+		return ss.send(serial.EncodeTelemetryResponse(pk[:6], s.selfTelemetry()))
 	}
 	if s.sendTelemetry == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
@@ -1365,6 +1366,16 @@ func (s *Server) sendTelemetryReq(ss *session, payload []byte) error {
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
 	return ss.send(serial.EncodeSent(serial.SentTypeFlood, tag, 12000))
+}
+
+// lppVoltage is CayenneLPP's voltage type: 2 bytes, 0.01 V, unsigned.
+const lppVoltage = 116
+
+// selfTelemetry is the CayenneLPP reading firmware always reports for itself:
+// battery voltage on the self channel.
+func (s *Server) selfTelemetry() []byte {
+	b := []byte{telemetry.ChannelSelf, lppVoltage}
+	return binary.BigEndian.AppendUint16(b, s.id.BatteryMilliVolts/10)
 }
 
 // pushTelemetryResponse emits PUSH_CODE_TELEMETRY_RESPONSE from a telemetry event.
