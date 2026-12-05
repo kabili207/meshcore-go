@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -119,13 +120,8 @@ func (n *CompanionNode) SendText(ctx context.Context, to core.MeshCoreID, messag
 
 // sendTextChunk sends a single text message chunk.
 func (n *CompanionNode) sendTextChunk(to core.MeshCoreID, message string, o sendOptions) error {
-	secret, err := n.base.contacts.GetSharedSecret(to)
-	if err != nil {
-		return fmt.Errorf("get shared secret for %s: %w", to, err)
-	}
-
 	ts := n.clk.GetCurrentTime()
-	if o.txtType == codec.TxtTypeCLI || o.txtType == codec.TxtTypeCLICommand {
+	if isCLIType(o.txtType) {
 		// Admin nodes treat a repeated timestamp as a retry and don't reply, so
 		// two commands in the same second would lose the second reply.
 		ts = n.clk.GetCurrentTimeUnique()
@@ -133,55 +129,192 @@ func (n *CompanionNode) sendTextChunk(to core.MeshCoreID, message string, o send
 	if o.replyToTS != nil {
 		ts = cli.ReplyTimestamp(ts, *o.replyToTS)
 	}
-	plaintext := codec.BuildTxtMsgContent(
-		ts,
-		o.txtType,
-		o.attempt,
-		message,
-		nil,
-	)
+	_, err := n.sendTxtMsg(to, txtMsg{
+		timestamp: ts,
+		txtType:   o.txtType,
+		attempt:   o.attempt,
+		text:      message,
+		scope:     o.scope,
+		delay:     o.delay,
+		onACK:     o.onACK,
+		onTimeout: o.onTimeout,
+	})
+	return err
+}
+
+func isCLIType(t uint8) bool {
+	return t == codec.TxtTypeCLI || t == codec.TxtTypeCLICommand
+}
+
+// ErrTextTooLong is returned by SendMessage for text over codec.MaxTextLen.
+var ErrTextTooLong = errors.New("text too long")
+
+// MessageOptions configures SendMessage.
+type MessageOptions struct {
+	// TxtType is the message type: codec.TxtTypePlain (default),
+	// codec.TxtTypeCLI or codec.TxtTypeCLICommand.
+	TxtType uint8
+
+	// Timestamp stamps a plain message. A companion app sends the same
+	// timestamp on every retry of a message, so the recipient can recognize
+	// the retry. Zero uses the node clock. CLI messages always use a unique
+	// node timestamp, as firmware does, so admin nodes don't drop them as
+	// replays.
+	Timestamp uint32
+
+	// Attempt is the sender's retry count, starting at 0.
+	Attempt uint8
+
+	// Scope floods the message in this region scope instead of the router's
+	// send scope (see WithScope).
+	Scope *router.TransportKey
+
+	// OnACK and OnTimeout are called when the recipient ACKs a plain message,
+	// or when the ACK tracker gives up. CLI messages are not ACKed.
+	OnACK     func()
+	OnTimeout func()
+}
+
+// SendResult describes a sent message, as firmware's sendMessage reports it to
+// the companion app.
+type SendResult struct {
+	// ExpectedACK is the ACK hash the recipient will reply with. Zero for CLI
+	// messages, which are not ACKed.
+	ExpectedACK uint32
+
+	// Flood is true when the message was flooded because no direct path to the
+	// recipient is known.
+	Flood bool
+
+	// EstTimeout is how long to wait for the ACK before retrying, from the
+	// packet's airtime and route (firmware calcFloodTimeoutMillisFor and
+	// calcDirectTimeoutMillisFor).
+	EstTimeout time.Duration
+}
+
+// SendMessage sends one text message to a contact the way firmware's
+// BaseChatMesh::sendMessage and sendCommandData do. Unlike SendText it never
+// splits the text, uses the caller's timestamp and attempt, and reports the
+// expected ACK and timeout, which is what a companion app needs to track
+// delivery and retry.
+func (n *CompanionNode) SendMessage(to core.MeshCoreID, text string, opts MessageOptions) (SendResult, error) {
+	if len(text) > codec.MaxTextLen ||
+		(opts.TxtType == codec.TxtTypePlain && opts.Attempt > 3 && len(text) > codec.MaxTextLen-2) {
+		return SendResult{}, ErrTextTooLong
+	}
+	switch opts.TxtType {
+	case codec.TxtTypePlain, codec.TxtTypeCLI, codec.TxtTypeCLICommand:
+	default:
+		return SendResult{}, fmt.Errorf("unsupported text type %d", opts.TxtType)
+	}
+
+	m := txtMsg{
+		timestamp: opts.Timestamp,
+		txtType:   opts.TxtType,
+		attempt:   opts.Attempt,
+		text:      text,
+		scope:     opts.Scope,
+	}
+	switch {
+	case isCLIType(opts.TxtType):
+		m.timestamp = n.clk.GetCurrentTimeUnique()
+	case m.timestamp == 0:
+		m.timestamp = n.clk.GetCurrentTime()
+	}
+	if opts.TxtType == codec.TxtTypePlain {
+		m.onACK, m.onTimeout = opts.OnACK, opts.OnTimeout
+	}
+
+	res, err := n.sendTxtMsg(to, m)
+	if err != nil {
+		return SendResult{}, err
+	}
+	if isCLIType(opts.TxtType) {
+		res.ExpectedACK = 0
+	}
+	return res, nil
+}
+
+// txtMsg is one TXT_MSG to send, with every field already resolved.
+type txtMsg struct {
+	timestamp        uint32
+	txtType, attempt uint8
+	text             string
+	scope            *router.TransportKey
+	delay            time.Duration
+	onACK, onTimeout func()
+}
+
+// sendTxtMsg encrypts and routes one TXT_MSG: direct when the contact has a
+// path, flooded otherwise. The ACK is tracked when a callback is set.
+func (n *CompanionNode) sendTxtMsg(to core.MeshCoreID, m txtMsg) (SendResult, error) {
+	secret, err := n.base.contacts.GetSharedSecret(to)
+	if err != nil {
+		return SendResult{}, fmt.Errorf("get shared secret for %s: %w", to, err)
+	}
+
+	plaintext := codec.BuildTxtMsgContent(m.timestamp, m.txtType, m.attempt, m.text, nil)
+	ackData := codec.TrimTxtMsgContent(plaintext, &codec.TxtMsgContent{TxtType: m.txtType, Message: m.text})
+	if m.txtType == codec.TxtTypePlain && m.attempt > 3 {
+		// The type byte holds only the low 2 bits of the attempt, so firmware
+		// appends the full count after the text's NUL (composeMsgPacket).
+		plaintext = append(plaintext, 0, m.attempt)
+	}
+	// The recipient keys the ACK by the sender's (our) public key (firmware
+	// BaseChatMesh::onPeerDataRecv).
+	res := SendResult{ExpectedACK: crypto.ComputeAckHash(ackData, n.base.id[:])}
 
 	encrypted, err := crypto.EncryptAddressedWithSecret(plaintext, secret)
 	if err != nil {
-		return fmt.Errorf("encrypt message: %w", err)
+		return SendResult{}, fmt.Errorf("encrypt message: %w", err)
 	}
-
 	mac, ciphertext := codec.SplitMAC(encrypted)
 	payload := codec.BuildAddressedPayload(to.Hash(), n.base.id.Hash(), mac, ciphertext)
 	pkt := codec.NewPacket(codec.PayloadTypeTxtMsg, codec.RouteTypeFlood, payload)
 
-	ct := n.base.contacts.GetByPubKey(to)
-	if ct != nil && ct.HasDirectPath() {
-		n.base.Router.SendDirectPath(pkt, ct.OutPathLen, ct.OutPath, o.delay)
-	} else if o.scope != nil {
-		n.base.Router.SendFloodWithKeyDelayed(pkt, *o.scope, o.delay)
-	} else {
-		n.base.Router.SendFloodScopedDelayed(pkt, o.delay)
+	// Track before sending so an ACK can't arrive untracked.
+	if m.onACK != nil || m.onTimeout != nil {
+		n.ackTracker.Track(res.ExpectedACK, ack.PendingACK{
+			Peer:      to,
+			OnACK:     m.onACK,
+			OnTimeout: m.onTimeout,
+		})
 	}
 
-	// Track ACK if callbacks are provided
-	if o.onACK != nil || o.onTimeout != nil {
-		ackData := codec.TrimTxtMsgContent(plaintext, &codec.TxtMsgContent{
-			TxtType: o.txtType,
-			Message: message,
-		})
-		// The recipient keys the ACK by the sender's (our) public key
-		// (firmware BaseChatMesh::onPeerDataRecv).
-		ackHash := crypto.ComputeAckHash(ackData, n.base.id[:])
-		n.ackTracker.Track(ackHash, ack.PendingACK{
-			Peer:      to,
-			OnACK:     o.onACK,
-			OnTimeout: o.onTimeout,
-		})
+	// Firmware estimates airtime from the packet before routing, when it has
+	// no path or transport codes yet (getRawLength: 2 + payload).
+	airtimeMS := uint32(n.base.Router.Radio().Airtime(2 + len(pkt.Payload)).Milliseconds())
+
+	ct := n.base.contacts.GetByPubKey(to)
+	if ct != nil && ct.HasDirectPath() {
+		n.base.Router.SendDirectPath(pkt, ct.OutPathLen, ct.OutPath, m.delay)
+		hops := uint32(ct.OutPathLen & 63)
+		res.EstTimeout = time.Duration(sendTimeoutBaseMS+(airtimeMS*directPerHopFactor+directPerHopExtraMS)*(hops+1)) * time.Millisecond
+	} else {
+		if m.scope != nil {
+			n.base.Router.SendFloodWithKeyDelayed(pkt, *m.scope, m.delay)
+		} else {
+			n.base.Router.SendFloodScopedDelayed(pkt, m.delay)
+		}
+		res.Flood = true
+		res.EstTimeout = time.Duration(sendTimeoutBaseMS+floodTimeoutFactor*airtimeMS) * time.Millisecond
 	}
 
 	n.log.Debug("sent text",
 		"to", to.String()[:16],
-		"len", len(message),
-		"type", codec.TxtTypeName(o.txtType))
-
-	return nil
+		"len", len(m.text),
+		"type", codec.TxtTypeName(m.txtType),
+		"flood", res.Flood)
+	return res, nil
 }
+
+// Firmware companion_radio send timeouts, in milliseconds (MyMesh.cpp).
+const (
+	sendTimeoutBaseMS   = 500
+	floodTimeoutFactor  = 16
+	directPerHopFactor  = 6
+	directPerHopExtraMS = 250
+)
 
 // SendCLIReply answers a remote CLI command (TXT_TYPE_CLI_COMMAND) with its
 // reply as TXT_TYPE_CLI, the way firmware's onCLICommandRecv does. The reply

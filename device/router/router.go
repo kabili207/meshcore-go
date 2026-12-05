@@ -440,6 +440,9 @@ func (r *Router) SetRadio(p RadioParams) {
 	r.updateSettings(func(s *settings) { s.Radio = p })
 }
 
+// Radio returns the radio setup used to estimate airtime.
+func (r *Router) Radio() RadioParams { return r.settings().Radio }
+
 // SetExtraAckTransmits sets how many multipart copies go ahead of a forwarded
 // direct ACK (firmware multi.acks).
 func (r *Router) SetExtraAckTransmits(n int) {
