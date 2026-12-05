@@ -30,9 +30,9 @@ this package does not implement BLE.
   `ADD_UPDATE_CONTACT`, `REMOVE_CONTACT`, `GET_CONTACT_BY_KEY`, `RESET_PATH`,
   `IMPORT_CONTACT` (verify and add a shared advert), and `EXPORT_CONTACT` of
   this node for a share URI/QR (via the `ExportSelf` callback). Exporting or
-  `SHARE`-ing a *saved* contact returns `NOT_FOUND`: that rebroadcasts the
-  contact's original signed advert, which meshcore-go's contact model does not
-  store.
+  `SHARE`-ing a saved contact uses the contact's last signed advert, read
+  through `ContactAdvert`. A `nodedir.Directory` keeps those, fed from the
+  node's events and from `AdvertImported`; `examples/companion` wires it up.
 - **Device state**: device time, battery/storage, channels (`GET_CHANNEL` /
   `SET_CHANNEL`, with the built-in Public channel at index 0 and configurable
   128-bit channels at other indices), `GET_STATS`

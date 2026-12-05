@@ -230,9 +230,23 @@ type Config struct {
 	// ExportSelf, if set, returns this node's own advert as a serialized packet
 	// for EXPORT_CONTACT (self), which the app turns into a share URI/QR. Return
 	// nil if it cannot be built. Without it, EXPORT_CONTACT of self is
-	// unsupported. Exporting a saved contact is never supported (meshcore-go does
-	// not store others' advert signatures).
+	// unsupported.
 	ExportSelf func() []byte
+
+	// ContactAdvert, if set, returns the last advert packet heard from a node,
+	// as firmware saves it, or nil. EXPORT_CONTACT returns it for a contact and
+	// SHARE_CONTACT resends it. nodedir.Directory.Advert fits. Without it, both
+	// answer NOT_FOUND for anyone but self.
+	ContactAdvert func(id core.MeshCoreID) []byte
+
+	// ShareContact, if set, sends a saved advert packet to neighbors only, for
+	// SHARE_CONTACT. BaseNode.ShareAdvert fits with a small adapter.
+	ShareContact func(ctx context.Context, advert []byte) error
+
+	// AdvertImported, if set, is called with each advert IMPORT_CONTACT accepts,
+	// after its signature checks out. Firmware saves an imported advert as if it
+	// had been heard, so save it wherever ContactAdvert reads from.
+	AdvertImported func(pkt *codec.Packet, advert *codec.AdvertPayload)
 
 	// SetFloodScope, if set, is called with the scope the app's flood traffic
 	// should use whenever SET_FLOOD_SCOPE_KEY or SET_DEFAULT_FLOOD_SCOPE changes
@@ -323,6 +337,9 @@ type Server struct {
 	sendTrace     func(ctx context.Context, tag, authCode uint32, flags uint8, path []byte) error
 	stats         func() Stats
 	exportSelf    func() []byte
+	contactAdvert func(id core.MeshCoreID) []byte
+	shareContact  func(ctx context.Context, advert []byte) error
+	advertImport  func(pkt *codec.Packet, advert *codec.AdvertPayload)
 	setFloodScope func(key router.TransportKey)
 	sendAdvert    func(ctx context.Context, appData *codec.AdvertAppData, flood bool, scope router.TransportKey) error
 	persistence   Persistence
@@ -481,6 +498,9 @@ func NewServer(cfg Config) *Server {
 		sendTrace:     cfg.SendTrace,
 		stats:         cfg.Stats,
 		exportSelf:    cfg.ExportSelf,
+		contactAdvert: cfg.ContactAdvert,
+		shareContact:  cfg.ShareContact,
+		advertImport:  cfg.AdvertImported,
 		setFloodScope: cfg.SetFloodScope,
 		sendAdvert:    cfg.SendSelfAdvert,
 		persistence:   cfg.Persistence,
@@ -706,9 +726,7 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 		return s.importContact(ss, payload)
 
 	case serial.CmdShareContact:
-		// Sharing rebroadcasts a saved contact's signed advert, which meshcore-go
-		// does not store.
-		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+		return s.shareContactCmd(ss, payload)
 
 	case serial.CmdSendTxtMsg:
 		return s.sendTextMsg(ss, payload)
@@ -2251,8 +2269,12 @@ func (s *Server) getStats(ss *session, payload []byte) error {
 // this node's own advert (for a share URI/QR); a frame naming a saved contact is
 // unsupported because meshcore-go does not store others' advert signatures.
 func (s *Server) exportContact(ss *session, payload []byte) error {
-	if len(payload) >= 1+32 {
-		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+	if id, ok := parseContactKey(payload); ok {
+		advert := s.savedAdvert(id)
+		if advert == nil {
+			return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+		}
+		return ss.send(serial.EncodeExportContact(advert))
 	}
 	if s.exportSelf == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
@@ -2282,6 +2304,41 @@ func (s *Server) importContact(ss *session, payload []byte) error {
 	if result.Rejected {
 		s.log.Debug("import contact rejected", "reason", result.RejectReason)
 		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	if s.advertImport != nil {
+		s.advertImport(&pkt, advert)
+	}
+	return ss.send(serial.EncodeOK())
+}
+
+// savedAdvert returns a contact's saved advert packet, or nil when the key
+// isn't a contact or nothing is saved. Firmware only shares contacts.
+func (s *Server) savedAdvert(id core.MeshCoreID) []byte {
+	if s.contactAdvert == nil || s.node.Contacts().GetByPubKey(id) == nil {
+		return nil
+	}
+	return s.contactAdvert(id)
+}
+
+// shareContactCmd handles CMD_SHARE_CONTACT: [cmd][pubkey], resending the
+// contact's saved advert zero-hop.
+func (s *Server) shareContactCmd(ss *session, payload []byte) error {
+	id, ok := parseContactKey(payload)
+	if !ok {
+		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+	}
+	if s.shareContact == nil || s.contactAdvert == nil || s.node.Contacts().GetByPubKey(id) == nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
+	}
+	// Firmware's shareContactZeroHop fails with no saved advert, which the
+	// command reports as TABLE_FULL.
+	advert := s.contactAdvert(id)
+	if advert == nil {
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
+	}
+	if err := s.shareContact(ss.ctx, advert); err != nil {
+		s.log.Warn("share contact failed", "error", err)
+		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
 	return ss.send(serial.EncodeOK())
 }

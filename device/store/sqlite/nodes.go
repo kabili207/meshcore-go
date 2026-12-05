@@ -10,7 +10,7 @@ import (
 	"github.com/kabili207/meshcore-go/device/nodedir"
 )
 
-const nodeColumns = `id, name, type, lat, lon, advert_ts, last_heard, hop_count`
+const nodeColumns = `id, name, type, lat, lon, advert_ts, last_heard, hop_count, advert`
 
 // SaveNode inserts or updates a node in the directory.
 func (s *Store) SaveNode(n *nodedir.Node) error {
@@ -19,12 +19,13 @@ func (s *Store) SaveNode(n *nodedir.Node) error {
 	}
 	_, err := s.db.Exec(`
 		INSERT INTO nodes (`+nodeColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			name = excluded.name, type = excluded.type, lat = excluded.lat,
 			lon = excluded.lon, advert_ts = excluded.advert_ts,
-			last_heard = excluded.last_heard, hop_count = excluded.hop_count`,
-		n.ID[:], n.Name, n.Type, n.Lat, n.Lon, n.AdvertTimestamp, n.LastHeard.UnixMilli(), n.HopCount)
+			last_heard = excluded.last_heard, hop_count = excluded.hop_count,
+			advert = excluded.advert`,
+		n.ID[:], n.Name, n.Type, n.Lat, n.Lon, n.AdvertTimestamp, n.LastHeard.UnixMilli(), n.HopCount, n.Advert)
 	return err
 }
 
@@ -49,7 +50,7 @@ func (s *Store) getNode(query string, args ...any) (*nodedir.Node, error) {
 		lastHeard int64
 	)
 	err := s.db.QueryRow(query, args...).Scan(&id, &n.Name, &n.Type, &lat, &lon,
-		&n.AdvertTimestamp, &lastHeard, &n.HopCount)
+		&n.AdvertTimestamp, &lastHeard, &n.HopCount, &n.Advert)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

@@ -35,6 +35,11 @@ type Node struct {
 	// HopCount is how many relays the advert came through. Zero means it was
 	// heard directly.
 	HopCount uint8
+
+	// Advert is the signed advert packet as received, saved the way firmware
+	// saves it for sharing: flood route, no transport codes, path as heard.
+	// Nil when the event carried no packet.
+	Advert []byte
 }
 
 // Store persists the directory. GetNode and GetNodeByName return nil and no
@@ -96,6 +101,10 @@ func (d *Directory) Record(e *event.AdvertReceived) (*Node, bool, error) {
 	}
 	if e.RawPacket != nil {
 		n.HopCount = e.RawPacket.PathInfo().HopCount
+		pkt := *e.RawPacket
+		pkt.Header = pkt.Header&^codec.PHRouteMask | codec.RouteTypeFlood
+		pkt.TransportCodes = [2]uint16{}
+		n.Advert = pkt.WriteTo()
 	}
 	if err := d.store.SaveNode(n); err != nil {
 		return nil, false, err
@@ -117,6 +126,15 @@ func (d *Directory) HandleEvent(evt any) {
 
 // Get returns the node with this key, or nil.
 func (d *Directory) Get(id core.MeshCoreID) (*Node, error) { return d.store.GetNode(id) }
+
+// Advert returns the saved advert packet of the node with this key, or nil.
+func (d *Directory) Advert(id core.MeshCoreID) []byte {
+	n, err := d.store.GetNode(id)
+	if err != nil || n == nil {
+		return nil
+	}
+	return n.Advert
+}
 
 // GetByName returns the node advertising name, or nil. See Store.GetNodeByName.
 func (d *Directory) GetByName(name string) (*Node, error) { return d.store.GetNodeByName(name) }

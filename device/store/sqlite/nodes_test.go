@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"bytes"
 	"database/sql"
 	"path/filepath"
 	"strings"
@@ -24,7 +25,7 @@ func TestNodesRoundTrip(t *testing.T) {
 	heard := time.UnixMilli(1_790_000_000_123)
 	lat, lon := 45.5, -122.6
 	want := nodedir.Node{ID: nodeID(1), Name: "Alice", Type: codec.NodeTypeChat, Lat: &lat, Lon: &lon,
-		AdvertTimestamp: 100, LastHeard: heard, HopCount: 2}
+		AdvertTimestamp: 100, LastHeard: heard, HopCount: 2, Advert: []byte{0x11, 0x00, 0xAA}}
 	if err := s.SaveNode(&want); err != nil {
 		t.Fatal(err)
 	}
@@ -39,11 +40,12 @@ func TestNodesRoundTrip(t *testing.T) {
 		t.Fatalf("GetNode: %v %v", got, err)
 	}
 	if got.Name != "Alice" || got.Type != codec.NodeTypeChat || *got.Lat != lat || *got.Lon != lon ||
-		got.AdvertTimestamp != 100 || !got.LastHeard.Equal(heard) || got.HopCount != 2 {
+		got.AdvertTimestamp != 100 || !got.LastHeard.Equal(heard) || got.HopCount != 2 ||
+		!bytes.Equal(got.Advert, want.Advert) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
-	if bob, _ := s.GetNode(nodeID(2)); bob == nil || bob.Lat != nil {
-		t.Errorf("Bob = %+v, want no location", bob)
+	if bob, _ := s.GetNode(nodeID(2)); bob == nil || bob.Lat != nil || bob.Advert != nil {
+		t.Errorf("Bob = %+v, want no location or advert", bob)
 	}
 	if n, err := s.GetNode(nodeID(3)); n != nil || err != nil {
 		t.Errorf("unknown node: %v %v", n, err)

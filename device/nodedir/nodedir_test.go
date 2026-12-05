@@ -1,6 +1,7 @@
 package nodedir
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -127,5 +128,36 @@ func TestMemory_ReturnsCopies(t *testing.T) {
 	got.Name = "changed"
 	if again, _ := m.GetNode(id(1)); again.Name != "A" {
 		t.Error("stored node changed through a returned copy")
+	}
+}
+
+// Firmware BaseChatMesh::onAdvertRecv saves the advert as a flood without
+// transport codes, keeping the path it arrived on.
+func TestRecord_SavesAdvertAsFirmwareDoes(t *testing.T) {
+	d, _ := newTestDirectory(NewMemory(0))
+	e := advert(1, "Alice", codec.NodeTypeChat, 1)
+	e.RawPacket = &codec.Packet{
+		Header:         codec.PayloadTypeAdvert<<codec.PHTypeShift | codec.RouteTypeTransportFlood,
+		TransportCodes: [2]uint16{0x1234, 0},
+		PathLen:        codec.PathInfo{HashSize: 1, HopCount: 2}.ToWireByte(),
+		PathHashSize:   1,
+		Path:           []byte{0xA1, 0xB2},
+		Payload:        []byte{1, 2, 3, 4},
+	}
+	d.HandleEvent(e)
+
+	var got codec.Packet
+	if err := got.ReadFrom(d.Advert(id(1))); err != nil {
+		t.Fatal(err)
+	}
+	if got.RouteType() != codec.RouteTypeFlood || got.HasTransportCodes() ||
+		!bytes.Equal(got.Path, []byte{0xA1, 0xB2}) || !bytes.Equal(got.Payload, []byte{1, 2, 3, 4}) {
+		t.Errorf("saved %+v, want a flood with the path and payload as heard", got)
+	}
+	if e.RawPacket.RouteType() != codec.RouteTypeTransportFlood {
+		t.Error("the event's packet was changed")
+	}
+	if d.Advert(id(2)) != nil {
+		t.Error("unknown node has an advert")
 	}
 }

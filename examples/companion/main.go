@@ -37,6 +37,7 @@ import (
 	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/device/event"
 	"github.com/kabili207/meshcore-go/device/node"
+	"github.com/kabili207/meshcore-go/device/nodedir"
 	"github.com/kabili207/meshcore-go/device/router"
 	"github.com/kabili207/meshcore-go/device/store/sqlite"
 	"github.com/kabili207/meshcore-go/transport"
@@ -150,6 +151,9 @@ func run() error {
 		slog.Error("Failed to create companion node", "error", err)
 		return err
 	}
+
+	nodes := nodedir.New(db, slog.Default())
+	comp.OnEvent(nodes.HandleEvent)
 
 	comp.OnEvent(func(evt any) {
 		switch e := evt.(type) {
@@ -269,6 +273,13 @@ func run() error {
 				return nil
 			}
 			return pkt.WriteTo()
+		},
+		ContactAdvert: nodes.Advert,
+		ShareContact: func(_ context.Context, advert []byte) error {
+			return comp.Base().ShareAdvert(advert)
+		},
+		AdvertImported: func(pkt *codec.Packet, advert *codec.AdvertPayload) {
+			nodes.HandleEvent(&event.AdvertReceived{Event: event.Event{RawPacket: pkt}, Advert: advert})
 		},
 		Stats: func() companion.Stats {
 			c := comp.Base().Router.Counters().Snapshot()

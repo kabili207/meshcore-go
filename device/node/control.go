@@ -46,3 +46,18 @@ func (b *BaseNode) SendRawData(pathLen uint8, path []byte, data []byte) error {
 func (b *BaseNode) Sign(data []byte) []byte {
 	return ed25519.Sign(b.privateKey, data)
 }
+
+// ErrNotAdvert is returned by ShareAdvert for bytes that aren't an advert
+// packet.
+var ErrNotAdvert = errors.New("not an advert packet")
+
+// ShareAdvert resends a saved advert packet (as nodedir.Node.Advert holds it)
+// to neighbors only, as firmware's companion does for CMD_SHARE_CONTACT.
+func (b *BaseNode) ShareAdvert(raw []byte) error {
+	pkt := &codec.Packet{}
+	if err := pkt.ReadFrom(raw); err != nil || pkt.PayloadType() != codec.PayloadTypeAdvert {
+		return ErrNotAdvert
+	}
+	b.Router.SendZeroHopWithCodes(pkt, [2]uint16{}) // {0, 0}: firmware's "send this nowhere"
+	return nil
+}

@@ -1,6 +1,7 @@
 package nodedir
 
 import (
+	"bytes"
 	"sync"
 
 	"github.com/kabili207/meshcore-go/core"
@@ -69,6 +70,7 @@ func (m *Memory) Len() int {
 
 func clone(n *Node) *Node {
 	c := *n
+	c.Advert = bytes.Clone(n.Advert)
 	if n.Lat != nil {
 		lat, lon := *n.Lat, *n.Lon
 		c.Lat, c.Lon = &lat, &lon

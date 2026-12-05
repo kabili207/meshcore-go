@@ -57,6 +57,8 @@ var migrations = []string{`
 		hop_count   INTEGER NOT NULL
 	);
 	CREATE INDEX nodes_name ON nodes (name);
+`, `
+	ALTER TABLE nodes ADD COLUMN advert BLOB;
 `}
 
 // Store is a SQLite-backed contact.ContactPersistence, companion.Persistence
