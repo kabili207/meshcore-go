@@ -75,6 +75,8 @@ func (m *Memory) PruneNodes(cutoff time.Time) (int, error) {
 	return pruned, nil
 }
 
+func (m *Memory) CountNodes() (int, error) { return m.Len(), nil }
+
 // Len returns the number of nodes held.
 func (m *Memory) Len() int {
 	m.mu.RLock()

@@ -56,6 +56,9 @@ type Store interface {
 
 	// PruneNodes deletes nodes last heard before cutoff and returns how many.
 	PruneNodes(cutoff time.Time) (int, error)
+
+	// CountNodes returns how many nodes are stored.
+	CountNodes() (int, error)
 }
 
 const (
@@ -73,16 +76,22 @@ type Config struct {
 	// DefaultMaxAge, and a negative value keeps nodes forever.
 	MaxAge time.Duration
 
+	// PruneAbove holds off pruning until the directory has more than this many
+	// nodes, so a quiet mesh keeps the nodes it rarely hears. A companion sets
+	// it to the contact count it reports to the app. Zero prunes regardless.
+	PruneAbove int
+
 	// Logger falls back to slog.Default() if nil.
 	Logger *slog.Logger
 }
 
 // Directory records nodes from their adverts into a Store.
 type Directory struct {
-	store  Store
-	maxAge time.Duration
-	now    func() time.Time
-	log    *slog.Logger
+	store      Store
+	maxAge     time.Duration
+	pruneAbove int
+	now        func() time.Time
+	log        *slog.Logger
 }
 
 // New returns a Directory backed by store.
@@ -95,14 +104,20 @@ func New(store Store, cfg Config) *Directory {
 	if maxAge == 0 {
 		maxAge = DefaultMaxAge
 	}
-	return &Directory{store: store, maxAge: maxAge, now: time.Now, log: logger.WithGroup("nodedir")}
+	return &Directory{store: store, maxAge: maxAge, pruneAbove: cfg.PruneAbove, now: time.Now, log: logger.WithGroup("nodedir")}
 }
 
-// Prune deletes nodes not heard within the configured MaxAge and returns how
-// many it removed.
+// Prune deletes nodes not heard within the configured MaxAge, once there are
+// more than PruneAbove, and returns how many it removed.
 func (d *Directory) Prune() (int, error) {
 	if d.maxAge < 0 {
 		return 0, nil
+	}
+	if d.pruneAbove > 0 {
+		n, err := d.store.CountNodes()
+		if err != nil || n <= d.pruneAbove {
+			return 0, err
+		}
 	}
 	return d.store.PruneNodes(d.now().Add(-d.maxAge))
 }

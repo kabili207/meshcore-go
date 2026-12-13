@@ -55,6 +55,13 @@ func (s *Store) PruneNodes(cutoff time.Time) (int, error) {
 	return int(n), err
 }
 
+// CountNodes returns how many nodes are stored.
+func (s *Store) CountNodes() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM nodes`).Scan(&n)
+	return n, err
+}
+
 func (s *Store) getNode(query string, args ...any) (*nodedir.Node, error) {
 	var (
 		n         nodedir.Node

@@ -124,6 +124,9 @@ func TestPruneNodes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if n, err := s.CountNodes(); n != 3 || err != nil {
+		t.Fatalf("count %d (err %v), want 3", n, err)
+	}
 	if n, err := s.PruneNodes(base); n != 1 || err != nil {
 		t.Fatalf("pruned %d (err %v), want 1", n, err)
 	}

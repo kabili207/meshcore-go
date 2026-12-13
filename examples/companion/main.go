@@ -50,6 +50,10 @@ import (
 // has no battery, so this is a fixed full-charge value.
 const batteryMilliVolts = 4200
 
+// maxContacts caps the contact table, is reported to the app, and sets when
+// the node directory starts pruning.
+const maxContacts = 256
+
 func main() {
 	sloghelper.InitFromEnv()
 
@@ -139,7 +143,7 @@ func run() error {
 		PrivateKey: priv,
 		Transports: transports,
 		Contacts: contact.NewManager(priv, contact.ManagerConfig{
-			MaxContacts:       256,
+			MaxContacts:       maxContacts,
 			OverwriteWhenFull: true,
 			Logger:            slog.Default(),
 			Persistence:       db,
@@ -152,7 +156,7 @@ func run() error {
 		return err
 	}
 
-	nodes := nodedir.New(db, nodedir.Config{Logger: slog.Default()})
+	nodes := nodedir.New(db, nodedir.Config{PruneAbove: maxContacts, Logger: slog.Default()})
 	comp.OnEvent(nodes.HandleEvent)
 
 	comp.OnEvent(func(evt any) {
@@ -171,6 +175,7 @@ func run() error {
 		Node:        comp.Base(),
 		Persistence: db,
 		Identity: companion.Identity{
+			MaxContacts:  maxContacts,
 			Name:         *name,
 			RadioFreqMHz: *freq,
 			RadioBWkHz:   *bw,

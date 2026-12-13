@@ -180,6 +180,16 @@ func TestPrune(t *testing.T) {
 		t.Error("recently heard node pruned")
 	}
 
+	crowded := New(m, Config{PruneAbove: 1})
+	crowded.now = func() time.Time { return t0.Add(100 * DefaultMaxAge) }
+	if n, _ := crowded.Prune(); n != 0 || m.Len() != 1 {
+		t.Errorf("pruned %d nodes at the PruneAbove limit, want none", n)
+	}
+	_ = m.SaveNode(&Node{ID: id(3), LastHeard: crowded.now()})
+	if n, _ := crowded.Prune(); n != 1 || m.Len() != 1 {
+		t.Errorf("pruned %d nodes over the PruneAbove limit, want the 1 stale one", n)
+	}
+
 	forever := New(m, Config{MaxAge: -1})
 	forever.now = func() time.Time { return t0.Add(100 * DefaultMaxAge) }
 	if n, _ := forever.Prune(); n != 0 || m.Len() != 1 {
