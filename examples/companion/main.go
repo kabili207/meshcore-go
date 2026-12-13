@@ -152,7 +152,7 @@ func run() error {
 		return err
 	}
 
-	nodes := nodedir.New(db, slog.Default())
+	nodes := nodedir.New(db, nodedir.Config{Logger: slog.Default()})
 	comp.OnEvent(nodes.HandleEvent)
 
 	comp.OnEvent(func(evt any) {
@@ -314,6 +314,7 @@ func run() error {
 	} else {
 		slog.Warn("no transport configured; serving companion protocol only (no live mesh)")
 	}
+	go nodes.Run(ctx)
 	go func() { errc <- srv.ListenAndServe(ctx, *listen) }()
 
 	slog.Info("companion example running", "listen", *listen, "id", comp.ID().String(), "name", srv.Name())

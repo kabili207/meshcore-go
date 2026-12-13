@@ -42,6 +42,19 @@ func (s *Store) GetNodeByName(name string) (*nodedir.Node, error) {
 		ORDER BY type = ? DESC, last_heard DESC LIMIT 1`, name, codec.NodeTypeChat)
 }
 
+// PruneNodes deletes nodes last heard before cutoff.
+func (s *Store) PruneNodes(cutoff time.Time) (int, error) {
+	if s.closed.Load() {
+		return 0, nil
+	}
+	res, err := s.db.Exec(`DELETE FROM nodes WHERE last_heard < ?`, cutoff.UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
 func (s *Store) getNode(query string, args ...any) (*nodedir.Node, error) {
 	var (
 		n         nodedir.Node

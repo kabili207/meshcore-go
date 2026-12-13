@@ -26,7 +26,7 @@ func id(key byte) core.MeshCoreID {
 
 func newTestDirectory(store Store) (*Directory, *time.Time) {
 	now := t0
-	d := New(store, nil)
+	d := New(store, Config{})
 	d.now = func() time.Time { return now }
 	return d, &now
 }
@@ -159,5 +159,30 @@ func TestRecord_SavesAdvertAsFirmwareDoes(t *testing.T) {
 	}
 	if d.Advert(id(2)) != nil {
 		t.Error("unknown node has an advert")
+	}
+}
+
+func TestPrune(t *testing.T) {
+	m := NewMemory(0)
+	d, now := newTestDirectory(m)
+	d.HandleEvent(advert(1, "Old", codec.NodeTypeChat, 1))
+	*now = t0.Add(DefaultMaxAge)
+	d.HandleEvent(advert(2, "Recent", codec.NodeTypeChat, 1))
+
+	*now = t0.Add(DefaultMaxAge + time.Second)
+	if n, err := d.Prune(); n != 1 || err != nil {
+		t.Fatalf("pruned %d (err %v), want 1", n, err)
+	}
+	if got, _ := d.Get(id(1)); got != nil {
+		t.Error("node unheard for longer than the max age kept")
+	}
+	if got, _ := d.Get(id(2)); got == nil {
+		t.Error("recently heard node pruned")
+	}
+
+	forever := New(m, Config{MaxAge: -1})
+	forever.now = func() time.Time { return t0.Add(100 * DefaultMaxAge) }
+	if n, _ := forever.Prune(); n != 0 || m.Len() != 1 {
+		t.Errorf("negative max age pruned %d nodes", n)
 	}
 }

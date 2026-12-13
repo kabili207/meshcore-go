@@ -115,3 +115,22 @@ func TestNodeSavesAfterCloseAreIgnored(t *testing.T) {
 		t.Errorf("SaveNode after Close: %v", err)
 	}
 }
+
+func TestPruneNodes(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "c.db"))
+	base := time.UnixMilli(1_790_000_000_000)
+	for i, heard := range []time.Time{base.Add(-time.Hour), base, base.Add(time.Hour)} {
+		if err := s.SaveNode(&nodedir.Node{ID: nodeID(byte(i + 1)), Name: "N", LastHeard: heard}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.PruneNodes(base); n != 1 || err != nil {
+		t.Fatalf("pruned %d (err %v), want 1", n, err)
+	}
+	if got, _ := s.GetNode(nodeID(1)); got != nil {
+		t.Error("node heard before the cutoff kept")
+	}
+	if got, _ := s.GetNode(nodeID(2)); got == nil {
+		t.Error("node heard at the cutoff pruned")
+	}
+}

@@ -3,6 +3,7 @@ package nodedir
 import (
 	"bytes"
 	"sync"
+	"time"
 
 	"github.com/kabili207/meshcore-go/core"
 )
@@ -59,6 +60,19 @@ func (m *Memory) GetNodeByName(name string) (*Node, error) {
 		return nil, nil
 	}
 	return clone(best), nil
+}
+
+func (m *Memory) PruneNodes(cutoff time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pruned := 0
+	for id, n := range m.nodes {
+		if n.LastHeard.Before(cutoff) {
+			delete(m.nodes, id)
+			pruned++
+		}
+	}
+	return pruned, nil
 }
 
 // Len returns the number of nodes held.

@@ -8,6 +8,7 @@
 package nodedir
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
@@ -52,21 +53,76 @@ type Store interface {
 	// a companion (codec.NodeTypeChat) wins over other types, then the one
 	// heard most recently.
 	GetNodeByName(name string) (*Node, error)
+
+	// PruneNodes deletes nodes last heard before cutoff and returns how many.
+	PruneNodes(cutoff time.Time) (int, error)
+}
+
+const (
+	// DefaultMaxAge is how long a node stays in the directory without being
+	// heard, unless Config.MaxAge says otherwise.
+	DefaultMaxAge = 90 * 24 * time.Hour
+
+	// PruneInterval is how often Run prunes.
+	PruneInterval = time.Hour
+)
+
+// Config configures a Directory.
+type Config struct {
+	// MaxAge is how long a node is kept after it was last heard. Zero uses
+	// DefaultMaxAge, and a negative value keeps nodes forever.
+	MaxAge time.Duration
+
+	// Logger falls back to slog.Default() if nil.
+	Logger *slog.Logger
 }
 
 // Directory records nodes from their adverts into a Store.
 type Directory struct {
-	store Store
-	now   func() time.Time
-	log   *slog.Logger
+	store  Store
+	maxAge time.Duration
+	now    func() time.Time
+	log    *slog.Logger
 }
 
-// New returns a Directory backed by store. A nil logger uses slog.Default().
-func New(store Store, logger *slog.Logger) *Directory {
+// New returns a Directory backed by store.
+func New(store Store, cfg Config) *Directory {
+	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Directory{store: store, now: time.Now, log: logger.WithGroup("nodedir")}
+	maxAge := cfg.MaxAge
+	if maxAge == 0 {
+		maxAge = DefaultMaxAge
+	}
+	return &Directory{store: store, maxAge: maxAge, now: time.Now, log: logger.WithGroup("nodedir")}
+}
+
+// Prune deletes nodes not heard within the configured MaxAge and returns how
+// many it removed.
+func (d *Directory) Prune() (int, error) {
+	if d.maxAge < 0 {
+		return 0, nil
+	}
+	return d.store.PruneNodes(d.now().Add(-d.maxAge))
+}
+
+// Run prunes once, then every PruneInterval, until ctx is done.
+func (d *Directory) Run(ctx context.Context) {
+	ticker := time.NewTicker(PruneInterval)
+	defer ticker.Stop()
+	for {
+		if n, err := d.Prune(); err != nil {
+			d.log.Warn("failed to prune nodes", "error", err)
+		} else if n > 0 {
+			d.log.Debug("pruned nodes", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // Record saves the node behind an advert event. It returns the node as stored
