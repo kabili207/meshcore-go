@@ -7,6 +7,8 @@ contain breaking changes; those are called out explicitly below.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Changed (breaking)
 
 - **Room servers no longer forward packets by default.** Firmware's room server
@@ -72,6 +74,54 @@ contain breaking changes; those are called out explicitly below.
   side drops the other's messages.
 
 ### Added
+
+- **A chat layer on `CompanionNode`**, following firmware's `BaseChatMesh`:
+  - `SendMessage` sends a DM with the caller's timestamp and attempt count and
+    returns the expected ACK hash and an airtime-based timeout, so app retries
+    aren't seen as new messages.
+  - `SendChannelMessage` sends channel text as `"<name>: <text>"`, trimmed to
+    fit. `BaseNode`'s channel sends still send text unchanged, for bridges.
+  - `SetAutoAddPolicy` applies the app's manual-add, per-type and max-hops
+    settings. A new node that isn't stored is still reported, with
+    `AdvertReceived.Stored` false, and a full store emits `event.ContactsFull`.
+  - `event.ContactPathUpdated` fires when a PATH changes a contact's route.
+  - Contacts' telemetry requests are answered under `SetTelemetryPolicy`.
+  - `SendPathDiscoveryReq`, answered through `event.PathDiscoveryResponse`.
+  - `BaseNode.SendControlData`, `SendRawData`, `Sign` and `ShareAdvert`.
+
+- **The companion server uses the chat layer** through new optional `Config`
+  callbacks, keeping the old ones as fallbacks: `SendMessage`,
+  `SendChannelMessage`, `ApplySettings`, `SendChannelData` and
+  `SendChannelDataPath`, `HasConnection`, `Logout`, `SendControlData`,
+  `SendPathDiscovery`, `Sign`, `SendRawData`, `SendRawPacket`, `ContactAdvert`,
+  `ShareContact` and `AdvertImported`. With them it now handles
+  `SET_PATH_HASH_MODE`, `GET_ADVERT_PATH`, `SEND_CHANNEL_DATA` (flood or along
+  a path), `SEND_PATH_DISCOVERY_REQ`, `SEND_CONTROL_DATA`, the sign commands,
+  `SEND_RAW_DATA`, `SEND_RAW_PACKET`, and `SHARE_CONTACT` and `EXPORT_CONTACT`
+  for saved contacts. Only the three hardware commands remain unsupported.
+
+- **Per-send flood scope.** `BaseNode.SendGroupText` and `SendGroupData` take
+  `GroupSendOptions` (scope, relay origin, timestamp, or a direct path),
+  `SendText` takes `WithScope`, and `Router.SendFloodAsRelayWithKey` is new. A
+  nil scope keeps using the router's.
+
+- **Airtime budget and channel sensing.** `Router.SetAirtimeFactor` holds sends
+  to a duty cycle of 1/(1+af) over an hour, as firmware does. A transport that
+  implements the new `transport.ChannelSensor` holds sends while its channel is
+  busy, for up to 4 seconds. The router alone has no limit.
+
+- **`device/nodedir`**, a directory of every node heard advertising, with lookup
+  by key or name and each node's signed advert for sharing. A replayed advert
+  can't roll a node back. Nodes not heard in 90 days (`Config.MaxAge`) are
+  pruned, oldest first, while there are more than `Config.PruneAbove`. It comes
+  with an in-memory store, and `device/store/sqlite` implements it too.
+
+- **`device/observer`**, the observer MQTT publisher, moved here from
+  meshcore-room-server so other apps can share it.
+
+- **CLI:** the repeater gains `radio`, `freq`, `af` and `dutycycle`. The room
+  server gains `af`, `dutycycle`, `advert` and `advert.zerohop`.
+  `router.RadioParams` gains `FrequencyMHz`.
 
 - **`LOG_RX_DATA` for companion apps.** `companion.Server.MonitorPacket` plugs
   into `Router.SetPacketMonitor` and sends each received packet to connected
@@ -184,6 +234,23 @@ contain breaking changes; those are called out explicitly below.
 
 ### Changed
 
+- **Repeaters default to firmware's airtime factor of 1.0**, a 50% duty cycle,
+  so a busy repeater can now defer sends. `set af 0` lifts the limit. The
+  companion server also starts at af 1.0, and `SET_TUNING_PARAMS` now reaches
+  the node through `ApplySettings`.
+
+- **Repeater and room server adverts are sent as firmware sends them.** At boot
+  both send a zero-hop advert after 16 seconds instead of flooding at once, and
+  the CLI advert commands wait 1.5 seconds so their reply goes out first.
+
+- **`setperm` follows firmware** in both roles: the guest role deletes a client
+  by key prefix, and any other role needs the full key. The room server's
+  `get radio` returns `freq,bw,sf,cr`, and `ServerConfig.RadioModel` is no
+  longer reported.
+
+- **The packet monitor sees MULTIPART receptions** as heard, not the ACK
+  rebuilt from them.
+
 - **Repeaters keep peers only for their ACL clients**, as firmware does. Adverts
   no longer enter the repeater's contact table, so on a busy mesh they can't
   evict a logged-in admin and stop its commands decrypting. Admins restored
@@ -233,6 +300,25 @@ contain breaking changes; those are called out explicitly below.
   old behavior, load `loop.detect off` with `LoadConfig`.
 
 ### Fixed
+
+- **Router settings are safe to change while routing.** The repeater CLI
+  changed them with no synchronization. Each packet now reads one snapshot.
+  The same goes for `ExtraAckTransmits`.
+
+- **DM ACKs are matched.** `SendText` expected an ACK hash keyed by the
+  recipient's key instead of ours, so `WithOnACK` never fired and companion
+  apps never got `SEND_CONFIRMED`.
+
+- **Room server posts show the right author** in companion apps. Signed
+  messages now carry the 4-byte author prefix before the text, and the offline
+  queue is capped at firmware's 16 messages.
+
+- **A transient contact survives an advert that can't be stored.** It was
+  removed before the add, so a full store lost the route replies use.
+
+- **Small companion replies match firmware**: `EXPORT_PRIVATE_KEY`,
+  `GET_ALLOWED_REPEAT_FREQ`, `CONTACTS_START`'s count, `SET_ADVERT_NAME`'s
+  31-byte limit, `SET_CUSTOM_VAR`, and battery voltage in self telemetry.
 
 - **Room server admins are persisted when they log in.** Login set the
   client's permissions after `AddClient` and never called `UpdateClient`, so
