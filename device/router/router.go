@@ -1231,6 +1231,23 @@ func (r *Router) SendZeroHopDelayed(pkt *codec.Packet, delay time.Duration) {
 	r.enqueue(pkt, PriorityDirect, delay, 0, true)
 }
 
+// SendZeroHopWithCodes sends pkt to neighbors only as TRANSPORT_DIRECT with
+// the given transport codes, as firmware's sendZeroHop(packet, codes) does.
+func (r *Router) SendZeroHopWithCodes(pkt *codec.Packet, codes [2]uint16) {
+	pkt.Header = (pkt.Header &^ codec.PHRouteMask) | codec.RouteTypeTransportDirect
+	pkt.TransportCodes = codes
+
+	hashSize := r.settings().PathHashMode + 1
+	pkt.PathLen = codec.PathInfo{HashSize: hashSize, HopCount: 0}.ToWireByte()
+	pkt.PathHashSize = hashSize
+	pkt.Path = nil
+
+	r.dedup.MarkSeen(pkt)
+
+	r.counters.SentDirect.Add(1)
+	r.enqueue(pkt, PriorityDirect, 0, 0, true)
+}
+
 // broadcastToAllTransports sends a packet to every connected transport.
 // Used for outbound packets originated by this node (no source to exclude).
 func (r *Router) broadcastToAllTransports(pkt *codec.Packet) {

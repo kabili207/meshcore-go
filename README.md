@@ -35,6 +35,8 @@ Device role implementations:
 - **room** - Room server (mesh routing hub)
 - **node** - Repeater and companion node logic
 - **contact** - Contact list management
+- **nodedir** - Directory of every node heard advertising, with lookup by name
+- **observer** - Publishes receptions to an observer MQTT broker for dashboards
 - **router** - Packet routing with loop detection
 
 ### transport

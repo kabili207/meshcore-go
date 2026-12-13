@@ -1106,6 +1106,59 @@ func TestShareContactNotFound(t *testing.T) {
 	}
 }
 
+// Firmware exports and shares only contacts, from the advert it saved for each.
+func TestShareAndExportSavedContacts(t *testing.T) {
+	var withAdvert, without, stranger core.MeshCoreID
+	withAdvert[0], without[0], stranger[0] = 1, 2, 3
+	saved := map[core.MeshCoreID][]byte{withAdvert: {0x11, 0x00, 0xAA}, stranger: {0x11, 0x00, 0xBB}}
+	store := &stubStore{list: []*contact.ContactInfo{{ID: withAdvert}, {ID: without}}}
+	var shared []byte
+	s := NewServer(Config{
+		Node:          &fakeNode{clk: clock.New(), contacts: store},
+		ContactAdvert: func(id core.MeshCoreID) []byte { return saved[id] },
+		ShareContact: func(_ context.Context, advert []byte) error {
+			shared = advert
+			return nil
+		},
+	})
+	tests := []struct {
+		name string
+		cmd  byte
+		id   core.MeshCoreID
+		want []byte
+	}{
+		{"export saved", serial.CmdExportContact, withAdvert, serial.EncodeExportContact(saved[withAdvert])},
+		{"export unsaved", serial.CmdExportContact, without, serial.EncodeErr(serial.ErrCodeNotFound)},
+		{"export non-contact", serial.CmdExportContact, stranger, serial.EncodeErr(serial.ErrCodeNotFound)},
+		{"share saved", serial.CmdShareContact, withAdvert, serial.EncodeOK()},
+		{"share unsaved", serial.CmdShareContact, without, serial.EncodeErr(serial.ErrCodeTableFull)},
+		{"share non-contact", serial.CmdShareContact, stranger, serial.EncodeErr(serial.ErrCodeNotFound)},
+	}
+	for _, tt := range tests {
+		resp := collectResponses(t, s, cmd(append([]byte{tt.cmd}, tt.id[:]...)...))
+		if !bytes.Equal(resp[0], tt.want) {
+			t.Errorf("%s: got %x, want %x", tt.name, resp[0], tt.want)
+		}
+	}
+	if !bytes.Equal(shared, saved[withAdvert]) {
+		t.Errorf("shared %x, want %x", shared, saved[withAdvert])
+	}
+}
+
+func TestImportContactReportsAdvert(t *testing.T) {
+	var gotPkt *codec.Packet
+	var gotAdvert *codec.AdvertPayload
+	s := NewServer(Config{
+		Node:           &fakeNode{clk: clock.New(), contacts: &stubStore{}},
+		AdvertImported: func(pkt *codec.Packet, advert *codec.AdvertPayload) { gotPkt, gotAdvert = pkt, advert },
+	})
+	advertBytes, pub := buildSelfAdvert(t, "Imported")
+	collectResponses(t, s, cmd(append([]byte{serial.CmdImportContact}, advertBytes...)...))
+	if gotPkt == nil || gotAdvert == nil || !bytes.Equal(gotAdvert.PubKey[:], pub) || !bytes.Equal(gotPkt.WriteTo(), advertBytes) {
+		t.Errorf("AdvertImported got packet %v advert %v", gotPkt, gotAdvert)
+	}
+}
+
 func TestSendLogin(t *testing.T) {
 	var id core.MeshCoreID
 	for i := range id {

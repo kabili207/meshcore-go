@@ -37,6 +37,7 @@ import (
 	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/device/event"
 	"github.com/kabili207/meshcore-go/device/node"
+	"github.com/kabili207/meshcore-go/device/nodedir"
 	"github.com/kabili207/meshcore-go/device/router"
 	"github.com/kabili207/meshcore-go/device/store/sqlite"
 	"github.com/kabili207/meshcore-go/transport"
@@ -48,6 +49,10 @@ import (
 // batteryMilliVolts is reported to the app and in telemetry. A software node
 // has no battery, so this is a fixed full-charge value.
 const batteryMilliVolts = 4200
+
+// maxContacts caps the contact table, is reported to the app, and is how many
+// nodes the node directory keeps when it prunes stale ones.
+const maxContacts = 256
 
 func main() {
 	sloghelper.InitFromEnv()
@@ -138,7 +143,7 @@ func run() error {
 		PrivateKey: priv,
 		Transports: transports,
 		Contacts: contact.NewManager(priv, contact.ManagerConfig{
-			MaxContacts:       256,
+			MaxContacts:       maxContacts,
 			OverwriteWhenFull: true,
 			Logger:            slog.Default(),
 			Persistence:       db,
@@ -150,6 +155,9 @@ func run() error {
 		slog.Error("Failed to create companion node", "error", err)
 		return err
 	}
+
+	nodes := nodedir.New(db, nodedir.Config{PruneAbove: maxContacts, Logger: slog.Default()})
+	comp.OnEvent(nodes.HandleEvent)
 
 	comp.OnEvent(func(evt any) {
 		switch e := evt.(type) {
@@ -167,6 +175,7 @@ func run() error {
 		Node:        comp.Base(),
 		Persistence: db,
 		Identity: companion.Identity{
+			MaxContacts:  maxContacts,
 			Name:         *name,
 			RadioFreqMHz: *freq,
 			RadioBWkHz:   *bw,
@@ -270,6 +279,13 @@ func run() error {
 			}
 			return pkt.WriteTo()
 		},
+		ContactAdvert: nodes.Advert,
+		ShareContact: func(_ context.Context, advert []byte) error {
+			return comp.Base().ShareAdvert(advert)
+		},
+		AdvertImported: func(pkt *codec.Packet, advert *codec.AdvertPayload) {
+			nodes.HandleEvent(&event.AdvertReceived{Event: event.Event{RawPacket: pkt}, Advert: advert})
+		},
 		Stats: func() companion.Stats {
 			c := comp.Base().Router.Counters().Snapshot()
 			return companion.Stats{
@@ -303,6 +319,7 @@ func run() error {
 	} else {
 		slog.Warn("no transport configured; serving companion protocol only (no live mesh)")
 	}
+	go nodes.Run(ctx)
 	go func() { errc <- srv.ListenAndServe(ctx, *listen) }()
 
 	slog.Info("companion example running", "listen", *listen, "id", comp.ID().String(), "name", srv.Name())
