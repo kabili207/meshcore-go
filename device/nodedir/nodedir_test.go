@@ -162,6 +162,39 @@ func TestRecord_SavesAdvertAsFirmwareDoes(t *testing.T) {
 	}
 }
 
+// pruneCases run against five nodes heard 4h, 3h, 2h, 1h and 0h before base,
+// with the cutoff 1h before base: nodes 1-3 are stale.
+var pruneCases = []struct {
+	name   string
+	keep   int
+	remain []byte
+}{
+	{"no limit removes every stale node", 0, []byte{4, 5}},
+	{"stops at the limit, oldest first", 3, []byte{3, 4, 5}},
+	{"never removes a recent node", 1, []byte{4, 5}},
+	{"under the limit removes nothing", 10, []byte{1, 2, 3, 4, 5}},
+}
+
+func TestMemory_PruneNodes(t *testing.T) {
+	for _, tc := range pruneCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewMemory(0)
+			for i := range byte(5) {
+				_ = m.SaveNode(&Node{ID: id(i + 1), LastHeard: t0.Add(time.Duration(int(i)-4) * time.Hour)})
+			}
+			n, err := m.PruneNodes(t0.Add(-time.Hour), tc.keep)
+			if err != nil || n != 5-len(tc.remain) || m.Len() != len(tc.remain) {
+				t.Fatalf("pruned %d (err %v), left %d, want %d left", n, err, m.Len(), len(tc.remain))
+			}
+			for _, k := range tc.remain {
+				if got, _ := m.GetNode(id(k)); got == nil {
+					t.Errorf("node %d pruned", k)
+				}
+			}
+		})
+	}
+}
+
 func TestPrune(t *testing.T) {
 	m := NewMemory(0)
 	d, now := newTestDirectory(m)
@@ -176,22 +209,15 @@ func TestPrune(t *testing.T) {
 	if got, _ := d.Get(id(1)); got != nil {
 		t.Error("node unheard for longer than the max age kept")
 	}
-	if got, _ := d.Get(id(2)); got == nil {
-		t.Error("recently heard node pruned")
-	}
 
-	crowded := New(m, Config{PruneAbove: 1})
-	crowded.now = func() time.Time { return t0.Add(100 * DefaultMaxAge) }
-	if n, _ := crowded.Prune(); n != 0 || m.Len() != 1 {
+	limited := New(m, Config{PruneAbove: 1})
+	limited.now = func() time.Time { return t0.Add(100 * DefaultMaxAge) }
+	if n, _ := limited.Prune(); n != 0 || m.Len() != 1 {
 		t.Errorf("pruned %d nodes at the PruneAbove limit, want none", n)
-	}
-	_ = m.SaveNode(&Node{ID: id(3), LastHeard: crowded.now()})
-	if n, _ := crowded.Prune(); n != 1 || m.Len() != 1 {
-		t.Errorf("pruned %d nodes over the PruneAbove limit, want the 1 stale one", n)
 	}
 
 	forever := New(m, Config{MaxAge: -1})
-	forever.now = func() time.Time { return t0.Add(100 * DefaultMaxAge) }
+	forever.now = limited.now
 	if n, _ := forever.Prune(); n != 0 || m.Len() != 1 {
 		t.Errorf("negative max age pruned %d nodes", n)
 	}

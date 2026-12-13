@@ -116,24 +116,36 @@ func TestNodeSavesAfterCloseAreIgnored(t *testing.T) {
 	}
 }
 
+// Same cases as nodedir's TestMemory_PruneNodes: five nodes heard 4h to 0h
+// before base, cutoff 1h before base.
 func TestPruneNodes(t *testing.T) {
-	s := open(t, filepath.Join(t.TempDir(), "c.db"))
 	base := time.UnixMilli(1_790_000_000_000)
-	for i, heard := range []time.Time{base.Add(-time.Hour), base, base.Add(time.Hour)} {
-		if err := s.SaveNode(&nodedir.Node{ID: nodeID(byte(i + 1)), Name: "N", LastHeard: heard}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n, err := s.CountNodes(); n != 3 || err != nil {
-		t.Fatalf("count %d (err %v), want 3", n, err)
-	}
-	if n, err := s.PruneNodes(base); n != 1 || err != nil {
-		t.Fatalf("pruned %d (err %v), want 1", n, err)
-	}
-	if got, _ := s.GetNode(nodeID(1)); got != nil {
-		t.Error("node heard before the cutoff kept")
-	}
-	if got, _ := s.GetNode(nodeID(2)); got == nil {
-		t.Error("node heard at the cutoff pruned")
+	for _, tc := range []struct {
+		name   string
+		keep   int
+		remain []byte
+	}{
+		{"no limit removes every stale node", 0, []byte{4, 5}},
+		{"stops at the limit, oldest first", 3, []byte{3, 4, 5}},
+		{"never removes a recent node", 1, []byte{4, 5}},
+		{"under the limit removes nothing", 10, []byte{1, 2, 3, 4, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := open(t, filepath.Join(t.TempDir(), "c.db"))
+			for i := range byte(5) {
+				n := &nodedir.Node{ID: nodeID(i + 1), Name: "N", LastHeard: base.Add(time.Duration(int(i)-4) * time.Hour)}
+				if err := s.SaveNode(n); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if n, err := s.PruneNodes(base.Add(-time.Hour), tc.keep); n != 5-len(tc.remain) || err != nil {
+				t.Fatalf("pruned %d (err %v), want %d", n, err, 5-len(tc.remain))
+			}
+			for _, k := range tc.remain {
+				if got, _ := s.GetNode(nodeID(k)); got == nil {
+					t.Errorf("node %d pruned", k)
+				}
+			}
+		})
 	}
 }

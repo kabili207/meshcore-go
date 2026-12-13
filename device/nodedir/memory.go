@@ -2,6 +2,7 @@ package nodedir
 
 import (
 	"bytes"
+	"slices"
 	"sync"
 	"time"
 
@@ -62,20 +63,27 @@ func (m *Memory) GetNodeByName(name string) (*Node, error) {
 	return clone(best), nil
 }
 
-func (m *Memory) PruneNodes(cutoff time.Time) (int, error) {
+func (m *Memory) PruneNodes(cutoff time.Time, keep int) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	pruned := 0
-	for id, n := range m.nodes {
+	var stale []*Node
+	for _, n := range m.nodes {
 		if n.LastHeard.Before(cutoff) {
-			delete(m.nodes, id)
-			pruned++
+			stale = append(stale, n)
 		}
 	}
-	return pruned, nil
+	if keep > 0 {
+		excess := max(len(m.nodes)-keep, 0)
+		if len(stale) > excess {
+			slices.SortFunc(stale, func(a, b *Node) int { return a.LastHeard.Compare(b.LastHeard) })
+			stale = stale[:excess]
+		}
+	}
+	for _, n := range stale {
+		delete(m.nodes, n.ID)
+	}
+	return len(stale), nil
 }
-
-func (m *Memory) CountNodes() (int, error) { return m.Len(), nil }
 
 // Len returns the number of nodes held.
 func (m *Memory) Len() int {

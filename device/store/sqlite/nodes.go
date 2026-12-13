@@ -42,24 +42,26 @@ func (s *Store) GetNodeByName(name string) (*nodedir.Node, error) {
 		ORDER BY type = ? DESC, last_heard DESC LIMIT 1`, name, codec.NodeTypeChat)
 }
 
-// PruneNodes deletes nodes last heard before cutoff.
-func (s *Store) PruneNodes(cutoff time.Time) (int, error) {
+// PruneNodes deletes nodes last heard before cutoff, oldest first, stopping
+// once keep remain when keep is above zero.
+func (s *Store) PruneNodes(cutoff time.Time, keep int) (int, error) {
 	if s.closed.Load() {
 		return 0, nil
 	}
-	res, err := s.db.Exec(`DELETE FROM nodes WHERE last_heard < ?`, cutoff.UnixMilli())
+	// A negative LIMIT is no limit in SQLite.
+	limit := `-1`
+	if keep > 0 {
+		limit = `max((SELECT COUNT(*) FROM nodes) - ?2, 0)`
+	}
+	res, err := s.db.Exec(`
+		DELETE FROM nodes WHERE id IN (
+			SELECT id FROM nodes WHERE last_heard < ?1
+			ORDER BY last_heard LIMIT `+limit+`)`, cutoff.UnixMilli(), keep)
 	if err != nil {
 		return 0, err
 	}
 	n, err := res.RowsAffected()
 	return int(n), err
-}
-
-// CountNodes returns how many nodes are stored.
-func (s *Store) CountNodes() (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM nodes`).Scan(&n)
-	return n, err
 }
 
 func (s *Store) getNode(query string, args ...any) (*nodedir.Node, error) {

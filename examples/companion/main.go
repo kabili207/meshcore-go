@@ -50,8 +50,8 @@ import (
 // has no battery, so this is a fixed full-charge value.
 const batteryMilliVolts = 4200
 
-// maxContacts caps the contact table, is reported to the app, and sets when
-// the node directory starts pruning.
+// maxContacts caps the contact table, is reported to the app, and is how many
+// nodes the node directory keeps when it prunes stale ones.
 const maxContacts = 256
 
 func main() {
