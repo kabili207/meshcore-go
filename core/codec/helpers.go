@@ -41,6 +41,67 @@ func ReverseFloodPath(pkt *Packet) []byte {
 	return path
 }
 
+// ValidTxtMsgText reports whether the text of a decrypted TXT_MSG is UTF-8 with
+// no control characters other than tab, CR and LF, followed only by zero
+// padding. It ports firmware's isValidUtf8TextAndPadding, which v1.19 added to
+// stop other encrypted payloads being relabeled as text and run as CLI
+// commands. One non-zero byte straight after the NUL is allowed when it is at
+// least 4 and not 0xFF: the extended attempt byte firmware's composeMsgPacket
+// writes there.
+func ValidTxtMsgText(plaintext []byte, content *TxtMsgContent) bool {
+	headerSize := 5
+	if content.TxtType == TxtTypeSigned {
+		headerSize = 9
+	}
+	if len(plaintext) < headerSize {
+		return false
+	}
+	data := plaintext[headerSize:]
+
+	nullPos := -1
+	for i := 0; i < len(data); {
+		b := data[i]
+		if nullPos >= 0 {
+			if b != 0 && (i != nullPos+1 || b < 4 || b == 0xFF) {
+				return false
+			}
+			i++
+			continue
+		}
+		if b == 0 {
+			nullPos = i
+			i++
+			continue
+		}
+
+		var seqLen int
+		switch {
+		case b < 0x20 && b != '\t' && b != '\n' && b != '\r':
+			return false
+		case b <= 0x7F:
+			seqLen = 1
+		case b >= 0xC2 && b <= 0xDF:
+			seqLen = 2
+		case b >= 0xE0 && b <= 0xEF:
+			seqLen = 3
+		case b >= 0xF0 && b <= 0xF4:
+			seqLen = 4
+		default:
+			return false
+		}
+		if i+seqLen > len(data) {
+			return false
+		}
+		for _, c := range data[i+1 : i+seqLen] {
+			if c&0xC0 != 0x80 {
+				return false
+			}
+		}
+		i += seqLen
+	}
+	return true
+}
+
 // TrimTxtMsgContent returns the plaintext trimmed to the actual content length,
 // stripping AES-128 ECB block padding. The firmware computes ACK hashes using
 // header + strlen(text), so we must match that exactly.

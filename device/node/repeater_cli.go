@@ -28,7 +28,21 @@ func (n *RepeaterNode) handleCLIMessage(evt *event.TextMessageReceived) {
 	if client == nil || !client.IsAdmin() {
 		return
 	}
+	if n.cliEcho.Matches(codec.BuildTxtMsgContent(evt.Timestamp, evt.TxtType, evt.Attempt, evt.Message, nil)) {
+		n.log.Debug("CLI text is our own reply, dropping", "peer", evt.From.String())
+		return
+	}
+	// Firmware takes an equal timestamp as a retry: accepted, but not run again.
+	if evt.Timestamp < client.LastTimestamp {
+		n.log.Debug("CLI replay", "peer", evt.From.String(), "ts", evt.Timestamp)
+		return
+	}
+	isRetry := evt.Timestamp == client.LastTimestamp
+	client.LastTimestamp = evt.Timestamp
 	client.LastActivity = n.base.Clock().GetCurrentTime()
+	if isRetry {
+		return
+	}
 
 	cmd := evt.Message
 	// Strip the optional companion "NN|" prefix and reflect it in the reply so
@@ -45,6 +59,7 @@ func (n *RepeaterNode) handleCLIMessage(evt *event.TextMessageReceived) {
 	}
 	ts := cli.ReplyTimestamp(n.base.Clock().GetCurrentTimeUnique(), evt.Timestamp)
 	content := codec.BuildTxtMsgContent(ts, codec.TxtTypeCLI, 0, prefix+reply, nil)
+	n.cliEcho.Note(content)
 	rc := evt.Reply
 	rc.Delay = cli.ReplyDelay
 	if err := n.base.SendReply(rc, evt.From, codec.PayloadTypeTxtMsg, content); err != nil {

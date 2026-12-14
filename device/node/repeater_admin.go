@@ -69,12 +69,17 @@ func (n *RepeaterNode) handleLogin(evt *event.AnonRequestReceived) {
 	}
 
 	nowTS := n.base.Clock().GetCurrentTime()
+	var lastReq uint32
+	if existing != nil {
+		lastReq = existing.LastReqTimestamp // a new login must not reopen old requests
+	}
 	if _, err := n.acl.AddClient(&acl.Client{
-		ID:            senderID,
-		Permissions:   uint8(perm),
-		OutPathLen:    acl.PathUnknown,
-		LastTimestamp: senderTimestamp,
-		LastActivity:  nowTS,
+		ID:               senderID,
+		Permissions:      uint8(perm),
+		OutPathLen:       acl.PathUnknown,
+		LastTimestamp:    senderTimestamp,
+		LastReqTimestamp: lastReq,
+		LastActivity:     nowTS,
 	}); err != nil {
 		n.log.Warn("repeater ACL full, login dropped", "peer", senderID.String(), "error", err)
 		return

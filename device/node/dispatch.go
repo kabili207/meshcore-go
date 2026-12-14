@@ -127,6 +127,11 @@ func (b *BaseNode) handleTxtMsg(pkt *codec.Packet, src transport.PacketSource) {
 		b.log.Debug("failed to parse txt msg", "error", err)
 		return
 	}
+	// Checked before the ACK: firmware neither ACKs nor delivers it.
+	if !codec.ValidTxtMsgText(plaintext, content) {
+		b.log.Debug("txt msg is not valid text, dropping", "peer", ct.ID.String())
+		return
+	}
 
 	reply := b.buildReplyContext(pkt, ct, secret)
 

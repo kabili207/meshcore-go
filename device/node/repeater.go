@@ -120,6 +120,7 @@ type RepeaterNode struct {
 	discoverLimiter *rateLimiter
 	anonLimiter     *rateLimiter
 	cli             *cli.Dispatcher
+	cliEcho         cli.EchoGuard
 	appData         *codec.AdvertAppData
 	cfg             RepeaterConfig
 	startTime       time.Time

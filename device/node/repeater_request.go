@@ -39,6 +39,11 @@ func (n *RepeaterNode) handleRequest(evt *event.RequestReceived) {
 		n.log.Debug("request from non-client", "peer", evt.From.String())
 		return
 	}
+	if evt.Tag <= client.LastReqTimestamp {
+		n.log.Debug("request replay", "peer", evt.From.String(), "ts", evt.Tag)
+		return
+	}
+	client.LastReqTimestamp = evt.Tag
 	client.LastActivity = n.base.Clock().GetCurrentTime()
 
 	switch evt.RequestType {

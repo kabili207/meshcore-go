@@ -35,7 +35,10 @@ type Client struct {
 
 	// Timestamps
 	LastTimestamp uint32 // peer's clock (from their messages) — for replay detection
-	LastActivity  uint32 // our clock — for keep-alive / eviction
+	// LastReqTimestamp is the peer's clock on its last REQ. Firmware v1.19 split
+	// it from LastTimestamp so text and requests can't replay against each other.
+	LastReqTimestamp uint32
+	LastActivity     uint32 // our clock — for keep-alive / eviction
 }
 
 // Role returns the client's ACL role (lower 2 bits of Permissions).

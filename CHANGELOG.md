@@ -7,6 +7,30 @@ contain breaking changes; those are called out explicitly below.
 
 ## [Unreleased]
 
+### Security
+
+- **Repeaters now refuse replayed CLI commands and requests.** The repeater
+  checked no sender timestamp on CLI text or on requests, so a captured admin
+  command such as `reboot` could be replayed once it left the dedup table.
+  CLI text now needs a timestamp no older than the last one, and an equal
+  timestamp counts as a retry that is not run again. Requests need a newer
+  timestamp than the last request. Both match firmware.
+- **CLI replies sent back as commands are refused**, on repeaters and room
+  servers. Node and admin share one ECDH secret, so a listener could swap a
+  reply's hash bytes, or relabel another encrypted packet as a text message,
+  and have the node run it. As in firmware v1.19, a text message that isn't
+  UTF-8 followed by zero padding is now dropped before it is ACKed or
+  delivered, in every role. Repeaters and room servers also drop text that
+  matches one of their last 16 CLI replies.
+- **Requests have their own replay counter**, `acl.Client.LastReqTimestamp`, so
+  text and request timestamps no longer interfere. The room server now applies
+  it too, accepting an equal timestamp as firmware's room server does.
+
+### Added
+
+- `codec.ValidTxtMsgText` and `cli.EchoGuard`, the checks above, for roles
+  built outside this module.
+
 ## [0.2.0] - 2026-12-13
 
 ### Changed (breaking)

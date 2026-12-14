@@ -159,6 +159,11 @@ func (s *Server) HandleTextMessage(evt *event.TextMessageReceived) {
 		return
 	}
 
+	if s.echo.Matches(codec.BuildTxtMsgContent(evt.Timestamp, evt.TxtType, evt.Attempt, evt.Message, nil)) {
+		s.log.Debug("text is our own CLI reply, dropping", "peer", senderID.String())
+		return
+	}
+
 	nowTS := s.cfg.Clock.GetCurrentTime()
 	client.LastActivity = nowTS
 
@@ -236,6 +241,7 @@ func (s *Server) handleCLICommandEvent(reply event.ReplyContext, senderID core.M
 
 	nowTS := cli.ReplyTimestamp(s.cfg.Clock.GetCurrentTimeUnique(), cmdTS)
 	content := codec.BuildTxtMsgContent(nowTS, codec.TxtTypeCLI, 0, prefix+replyText, nil)
+	s.echo.Note(content)
 	// Firmware's room server answers CLI with the plain response delay; only the
 	// repeater uses the longer cli.ReplyDelay.
 	reply.Delay = router.ServerResponseDelay
@@ -257,6 +263,12 @@ func (s *Server) HandleRequest(evt *event.RequestReceived) {
 		s.log.Debug("request from non-client", "peer", senderID.String())
 		return
 	}
+	// Unlike the repeater, firmware's room server accepts an equal timestamp.
+	if evt.Tag < client.LastReqTimestamp {
+		s.log.Debug("request replay", "peer", senderID.String(), "ts", evt.Tag)
+		return
+	}
+	client.LastReqTimestamp = evt.Tag
 
 	nowTS := s.cfg.Clock.GetCurrentTime()
 	client.LastActivity = nowTS

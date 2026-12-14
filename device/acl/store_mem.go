@@ -204,5 +204,6 @@ func copyClientFields(dst, src *Client) {
 	// pointers), so read src.OutPath before assigning.
 	dst.OutPath = append([]byte(nil), src.OutPath...)
 	dst.LastTimestamp = src.LastTimestamp
+	dst.LastReqTimestamp = src.LastReqTimestamp
 	dst.LastActivity = src.LastActivity
 }

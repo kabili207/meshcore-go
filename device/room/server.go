@@ -161,6 +161,7 @@ type Server struct {
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	cli    *cli.Dispatcher
+	echo   cli.EchoGuard
 
 	// sender routes responses back to clients. The handler methods (HandleLogin,
 	// HandleTextMessage, and so on) need it to reply at all; with it nil the
