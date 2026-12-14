@@ -61,8 +61,10 @@ func NewMemoryStore(maxClients int, opts ...Option) *MemoryStore {
 }
 
 // AddClient adds a client or updates an existing one. If the store is full, the
-// least-recently-active non-admin client is evicted. Returns ErrClientsFull if
-// all clients are admins and no slot is available.
+// least-recently-active unsaved client (guest or Shared) is evicted. If there is
+// none, a non-Shared client evicts the least-recently-active non-admin instead,
+// as firmware's ClientACL::putClient does. Returns ErrClientsFull when nothing
+// can be evicted.
 func (s *MemoryStore) AddClient(c *Client) (*Client, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -75,7 +77,7 @@ func (s *MemoryStore) AddClient(c *Client) (*Client, error) {
 		}
 	}
 
-	slot := s.allocateSlot()
+	slot := s.allocateSlot(c.Shared)
 	if slot == nil {
 		return nil, ErrClientsFull
 	}
@@ -166,32 +168,39 @@ func (s *MemoryStore) ForEach(fn func(c *Client) bool) {
 	}
 }
 
-// allocateSlot returns a pointer to a new or evicted client slot, or nil if the
-// store is full of admins. Must be called with s.mu held for writing.
-func (s *MemoryStore) allocateSlot() *Client {
+// allocateSlot returns a pointer to a new or evicted client slot, or nil if
+// nothing can be evicted. A shared login may only evict unsaved entries. Must be
+// called with s.mu held for writing.
+func (s *MemoryStore) allocateSlot(shared bool) *Client {
 	if len(s.clients) < s.maxClients {
 		c := &Client{}
 		s.clients = append(s.clients, c)
 		return c
 	}
 
-	oldestIdx := -1
-	var oldestActivity uint32 = 0xFFFFFFFF
+	oldest, oldestUnsaved := -1, -1
 	for i, c := range s.clients {
 		if c.IsAdmin() {
 			continue
 		}
-		if c.LastActivity < oldestActivity {
-			oldestActivity = c.LastActivity
-			oldestIdx = i
+		if (c.Permissions == 0 || c.Shared) &&
+			(oldestUnsaved < 0 || c.LastActivity < s.clients[oldestUnsaved].LastActivity) {
+			oldestUnsaved = i
+		}
+		if oldest < 0 || c.LastActivity < s.clients[oldest].LastActivity {
+			oldest = i
 		}
 	}
-	if oldestIdx < 0 {
-		return nil // all admins
-	}
 
-	s.clients[oldestIdx] = &Client{}
-	return s.clients[oldestIdx]
+	idx := oldestUnsaved
+	if idx < 0 && !shared {
+		idx = oldest
+	}
+	if idx < 0 {
+		return nil
+	}
+	s.clients[idx] = &Client{}
+	return s.clients[idx]
 }
 
 // copyClientFields copies mutable fields from src to dst (not the slot pointer).
@@ -206,4 +215,5 @@ func copyClientFields(dst, src *Client) {
 	dst.LastTimestamp = src.LastTimestamp
 	dst.LastReqTimestamp = src.LastReqTimestamp
 	dst.LastActivity = src.LastActivity
+	dst.Shared = src.Shared
 }

@@ -9,9 +9,10 @@ import (
 func TestAuthenticator_Repeater(t *testing.T) {
 	// Repeater mapping: admin/guest passwords, no open access.
 	a := Authenticator{
-		AdminPassword: "admin",
-		GuestPassword: "guest",
-		GuestPerms:    codec.PermACLGuest,
+		AdminPassword:    "admin",
+		ReadOnlyPassword: "ro",
+		GuestPassword:    "guest",
+		GuestPerms:       codec.PermACLGuest,
 	}
 
 	tests := []struct {
@@ -22,6 +23,7 @@ func TestAuthenticator_Repeater(t *testing.T) {
 	}{
 		{"admin password", Reject, "admin", codec.PermACLAdmin},
 		{"guest password", Reject, "guest", codec.PermACLGuest},
+		{"read-only password", Reject, "ro", codec.PermACLReadOnly},
 		{"wrong password", Reject, "nope", Reject},
 		{"blank, unknown client", Reject, "", Reject},
 		{"blank, known client keeps perms", codec.PermACLAdmin, "", codec.PermACLAdmin},
@@ -50,5 +52,14 @@ func TestAuthenticator_RoomOpen(t *testing.T) {
 	}
 	if got := a.Resolve(Reject, "anything"); got != codec.PermACLGuest {
 		t.Errorf("open access = %d, want Guest", got)
+	}
+}
+
+// Firmware checks admin, then read-only, then guest, so a clash grants the
+// earlier role.
+func TestAuthenticator_ReadOnlyBeforeGuest(t *testing.T) {
+	a := Authenticator{ReadOnlyPassword: "same", GuestPassword: "same", GuestPerms: codec.PermACLGuest}
+	if got := a.Resolve(Reject, "same"); got != codec.PermACLReadOnly {
+		t.Errorf("Resolve = %d, want read-only", got)
 	}
 }

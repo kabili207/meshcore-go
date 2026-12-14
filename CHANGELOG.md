@@ -30,6 +30,27 @@ contain breaking changes; those are called out explicitly below.
 
 - `codec.ValidTxtMsgText` and `cli.EchoGuard`, the checks above, for roles
   built outside this module.
+- **Repeater read-only password** (firmware v1.19 `ro.password`).
+  `RepeaterConfig.ReadOnlyPassword` grants the read-only role at login. It is
+  checked after the admin password and before the guest password. The
+  repeater CLI gains `guest.password` and `ro.password` keys. `set ro.password`
+  with no value clears it, through the new `cli.ConfigKey.AllowEmpty`.
+- `acl.Client.Shared` and `acl.Authenticator.ReadOnlyPassword`.
+
+### Changed
+
+- **Guest and read-only logins on a repeater are shared logins.** They are
+  marked `acl.Client.Shared`, never change the role of a saved client, and
+  never evict one. An admin who logs in with the guest password stays an admin,
+  where before they were demoted. The login response reports the role the
+  client actually has.
+- **`acl.MemoryStore` evicts unsaved clients first.** When full, it evicts the
+  least recently active guest or shared client. Only if there is none does a
+  non-shared client evict the oldest non-admin, and a shared one gets
+  `ErrClientsFull`. This matches firmware's `ClientACL::putClient`.
+- **The repeater's admin, guest and read-only passwords must all differ.**
+  `password`, `set guest.password` and `set ro.password` refuse a value that
+  matches one of the other two.
 
 ## [0.2.0] - 2026-12-13
 

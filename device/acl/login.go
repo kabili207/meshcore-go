@@ -16,6 +16,10 @@ type Authenticator struct {
 	// AdminPassword grants PermACLAdmin when matched. Empty disables.
 	AdminPassword string
 
+	// ReadOnlyPassword grants PermACLReadOnly when matched. It is checked
+	// before GuestPassword, as firmware does. Empty disables.
+	ReadOnlyPassword string
+
 	// GuestPassword grants GuestPerms when matched. Empty disables.
 	GuestPassword string
 
@@ -38,6 +42,9 @@ func (a Authenticator) Resolve(existingPerms int, password string) int {
 	}
 	if a.AdminPassword != "" && password == a.AdminPassword {
 		return int(codec.PermACLAdmin)
+	}
+	if a.ReadOnlyPassword != "" && password == a.ReadOnlyPassword {
+		return int(codec.PermACLReadOnly)
 	}
 	if a.GuestPassword != "" && password == a.GuestPassword {
 		return int(a.GuestPerms)

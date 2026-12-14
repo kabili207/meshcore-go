@@ -17,6 +17,8 @@ import (
 	"github.com/kabili207/meshcore-go/device/router"
 )
 
+var errPasswordClash = errors.New("admin, guest and ro passwords must all differ")
+
 // handleCLIMessage runs an admin CLI command received as a TXT_TYPE_CLI message
 // and replies with the result. Non-admin senders and non-CLI text are ignored
 // (firmware only accepts CLI from admin clients and sends no ACK).
@@ -242,8 +244,34 @@ func (n *RepeaterNode) buildCLI() *cli.Dispatcher {
 		if len(args) < 1 {
 			return "Error: usage: password <new>"
 		}
+		if args[0] == n.auth.GuestPassword || args[0] == n.auth.ReadOnlyPassword {
+			return "Error: " + errPasswordClash.Error()
+		}
 		n.auth.AdminPassword = args[0]
 		return "OK"
+	})
+	// Firmware v1.19 requires the three passwords to differ, since a login is
+	// matched against them in order and a clash would hide the later role.
+	d.Key("guest.password", cli.ConfigKey{
+		Get: func() string { return n.auth.GuestPassword },
+		Set: func(v string) error {
+			if v != "" && (v == n.auth.AdminPassword || v == n.auth.ReadOnlyPassword) {
+				return errPasswordClash
+			}
+			n.auth.GuestPassword = v
+			return nil
+		},
+	})
+	d.Key("ro.password", cli.ConfigKey{
+		Get: func() string { return n.auth.ReadOnlyPassword },
+		Set: func(v string) error {
+			if v != "" && (v == n.auth.AdminPassword || v == n.auth.GuestPassword) {
+				return errPasswordClash
+			}
+			n.auth.ReadOnlyPassword = v
+			return nil
+		},
+		AllowEmpty: true,
 	})
 	d.Command("setperm", func(args []string) string { return n.cliSetPerm(args) })
 	d.Command("region", func(args []string) string { return n.cliRegion(args) })
@@ -339,6 +367,7 @@ func (n *RepeaterNode) cliSetPerm(args []string) string {
 	}
 	if matched != nil {
 		matched.Permissions = perm
+		matched.Shared = false
 		_ = n.acl.UpdateClient(matched)
 		return "OK"
 	}

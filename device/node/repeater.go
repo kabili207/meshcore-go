@@ -38,6 +38,11 @@ type RepeaterConfig struct {
 	// GuestPassword grants guest access on login. Empty disables guest login.
 	GuestPassword string
 
+	// ReadOnlyPassword grants the read-only role on login, firmware's
+	// ro.password. Like guest logins, these are never saved and never evict a
+	// saved ACL entry. Empty disables it.
+	ReadOnlyPassword string
+
 	// MaxClients caps the ACL client table. Default: acl.DefaultMaxClients (32).
 	MaxClients int
 
@@ -210,11 +215,11 @@ func NewRepeater(cfg RepeaterConfig) (*RepeaterNode, error) {
 		advertSched: scheduler,
 		acl:         acl.NewMemoryStore(maxClients, acl.WithPersistence(cfg.ACLPersistence)),
 		auth: acl.Authenticator{
-			// Repeater mapping: admin/guest passwords only, no open access.
-			// A correct guest password grants GUEST (read-only-style access).
-			AdminPassword: cfg.AdminPassword,
-			GuestPassword: cfg.GuestPassword,
-			GuestPerms:    codec.PermACLGuest,
+			// Repeater mapping: admin, read-only and guest passwords, no open access.
+			AdminPassword:    cfg.AdminPassword,
+			ReadOnlyPassword: cfg.ReadOnlyPassword,
+			GuestPassword:    cfg.GuestPassword,
+			GuestPerms:       codec.PermACLGuest,
 		},
 		neighbors: newNeighborTable(cfg.MaxNeighbors),
 		// Firmware discover_limiter: max 4 responses every 2 minutes.

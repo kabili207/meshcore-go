@@ -69,6 +69,10 @@ type ConfigKey struct {
 	// message is shown to the user prefixed with "Error: ". A nil Set makes the
 	// key read-only (a "set" on it is treated as an unknown key).
 	Set func(value string) error
+
+	// AllowEmpty lets "set <key>" with no value call Set with "", for keys
+	// that clear that way, like firmware's ro.password.
+	AllowEmpty bool
 }
 
 // CommandFunc handles a command, receiving its whitespace-split arguments (the
@@ -147,10 +151,13 @@ func (d *Dispatcher) Execute(cmd string) string {
 		}
 		return "??: " + parts[1]
 	case "set":
-		if len(parts) < 3 {
+		if len(parts) < 2 {
 			return "Error: missing value"
 		}
 		key := parts[1]
+		if len(parts) < 3 && !d.keys[key].AllowEmpty {
+			return "Error: missing value"
+		}
 		if err := d.Set(key, strings.Join(parts[2:], " ")); err != nil {
 			if errors.Is(err, ErrUnknownKey) {
 				return "??: " + key

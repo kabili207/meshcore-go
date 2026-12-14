@@ -39,6 +39,11 @@ type Client struct {
 	// it from LastTimestamp so text and requests can't replay against each other.
 	LastReqTimestamp uint32
 	LastActivity     uint32 // our clock — for keep-alive / eviction
+
+	// Shared marks a login with a shared (guest or read-only) password. Such
+	// entries are never persisted, never evict a saved entry, and are evicted
+	// first. Firmware's shared_login, RAM only like it.
+	Shared bool
 }
 
 // Role returns the client's ACL role (lower 2 bits of Permissions).

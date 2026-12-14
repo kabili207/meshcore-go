@@ -68,11 +68,20 @@ func (n *RepeaterNode) handleLogin(evt *event.AnonRequestReceived) {
 		return
 	}
 
-	nowTS := n.base.Clock().GetCurrentTime()
+	// Guest and read-only passwords are shared, so they never change the role of
+	// a saved entry. A blank-password re-login keeps whatever the client had.
+	shared := uint8(perm) != codec.PermACLAdmin
 	var lastReq uint32
 	if existing != nil {
 		lastReq = existing.LastReqTimestamp // a new login must not reopen old requests
+		if password == "" {
+			shared = existing.Shared
+		} else if shared && existing.Permissions != 0 && !existing.Shared {
+			perm, shared = int(existing.Permissions), false
+		}
 	}
+
+	nowTS := n.base.Clock().GetCurrentTime()
 	if _, err := n.acl.AddClient(&acl.Client{
 		ID:               senderID,
 		Permissions:      uint8(perm),
@@ -80,6 +89,7 @@ func (n *RepeaterNode) handleLogin(evt *event.AnonRequestReceived) {
 		LastTimestamp:    senderTimestamp,
 		LastReqTimestamp: lastReq,
 		LastActivity:     nowTS,
+		Shared:           shared,
 	}); err != nil {
 		n.log.Warn("repeater ACL full, login dropped", "peer", senderID.String(), "error", err)
 		return
