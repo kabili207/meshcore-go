@@ -22,7 +22,7 @@ type Settings struct {
 	TxPower          uint8               `json:"tx_power"`
 	RxDelay          uint32              `json:"rx_delay"`
 	AirtimeFactor    uint32              `json:"airtime_factor"`
-	TZOffset         int8                `json:"tz_offset"`
+	TZOffset         float32             `json:"tz_offset"`
 	AutoaddConfig    uint8               `json:"autoadd_config"`
 	AutoaddMaxHops   uint8               `json:"autoadd_max_hops"`
 	DefaultScopeName string              `json:"default_scope_name"`

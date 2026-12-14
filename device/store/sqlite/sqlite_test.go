@@ -78,7 +78,7 @@ func TestSettingsOverlayDefaults(t *testing.T) {
 		t.Errorf("empty database changed the defaults: %+v", got)
 	}
 
-	want := companion.Settings{Name: "saved", AdvLat: -5, TZOffset: -4, RadioFreqKHz: 869525}
+	want := companion.Settings{Name: "saved", AdvLat: -5, TZOffset: -3.5, RadioFreqKHz: 869525}
 	want.DefaultScopeKey[0] = 0xAB
 	if err := s.SaveSettings(&want); err != nil {
 		t.Fatal(err)

@@ -7,6 +7,19 @@ contain breaking changes; those are called out explicitly below.
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- **`companion.Settings.TZOffset` is a `float32`**, not an `int8`. Firmware
+  v1.19 stores the companion's timezone offset as a float so half- and
+  quarter-hour zones work. `set tz.offset 5.5` is now kept as 5.5 rather than
+  truncated, and the range check applies to the full value, so `14.5` is
+  refused. `get tz.offset` replies like firmware: `> 5.75` for an odd number
+  of quarter hours, otherwise one decimal (`> 5.5`, `> -5.0`).
+
+  *Migration:* code that assigns an `int8` variable to `TZOffset` needs a
+  conversion. Saved settings load unchanged, since whole numbers decode into
+  the new type.
+
 ### Security
 
 - **Repeaters now refuse replayed CLI commands and requests.** The repeater

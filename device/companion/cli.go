@@ -91,16 +91,15 @@ func (s *Server) cliCommand(command string) (string, bool) {
 	case command == "get tz.offset":
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-		return fmt.Sprintf("> %d", s.tzOffset), true
+		return "> " + formatTZOffset(s.tzOffset), true
 	case strings.HasPrefix(command, "set tz.offset "):
-		// Firmware parses with atof and truncates toward zero.
-		v, err := strconv.ParseFloat(strings.TrimSpace(command[len("set tz.offset "):]), 64)
-		tz := math.Trunc(v)
-		if err != nil || tz < -12 || tz > 14 {
+		v, err := strconv.ParseFloat(strings.TrimSpace(command[len("set tz.offset "):]), 32)
+		tz := float32(v)
+		if err != nil || math.IsNaN(v) || tz < -12 || tz > 14 {
 			return "Error, must be from -12 to +14", true
 		}
 		s.mu.Lock()
-		s.tzOffset = int8(tz)
+		s.tzOffset = tz
 		s.saveSettingsLocked()
 		s.mu.Unlock()
 		return "OK", true
@@ -121,4 +120,15 @@ func (s *Server) cliCommand(command string) (string, bool) {
 		return fmt.Sprintf("> %d", s.txPower), true
 	}
 	return "", false
+}
+
+// formatTZOffset formats a timezone offset as firmware's "get tz.offset" does:
+// two decimals for an odd number of quarter hours (5.75), otherwise one (5.5,
+// -5.0).
+func formatTZOffset(tz float32) string {
+	q := tz * 4
+	if q == float32(int(q)) && int(q)&1 != 0 {
+		return strconv.FormatFloat(float64(tz), 'f', 2, 64)
+	}
+	return strconv.FormatFloat(float64(tz), 'f', 1, 64)
 }

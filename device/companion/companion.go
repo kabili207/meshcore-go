@@ -363,7 +363,7 @@ type Server struct {
 	advLocPolicy  uint8 // CMD_SET_OTHER_PARAMS; nonzero shares the location in adverts
 	airtimeFactor uint32
 
-	tzOffset int8 // "tz.offset" CLI setting, hours from UTC
+	tzOffset float32 // "tz.offset" CLI setting, hours from UTC
 
 	cliReplyDelay time.Duration // cli.ReplyDelay; tests shorten it
 
