@@ -38,7 +38,7 @@ Ordered by priority.
 > `7e25fe0` does not set bit 8 in `ErrEvents`, which nothing fills in yet.
 > | 2. Read-only password and shared-login eviction | `c37f9cf` |
 > | 3. Repeater telemetry subscribe and push | |
-> | 4. Companion `tz.offset` as a float | |
+> | 4. Companion `tz.offset` as a float | `26b6093` |
 > | 5. Code 0 comments now match firmware | |
 
 ### 1. Reflected CLI replies and missing replay checks (critical)
