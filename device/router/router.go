@@ -106,8 +106,7 @@ type Config struct {
 
 	// MaxUnscopedFloodHops limits how far unscoped flood packets (RouteTypeFlood,
 	// or RouteTypeTransportFlood with transport code 0) propagate. Scoped flood
-	// is not affected. Firmware's flood.max.unscoped, which unlike this does
-	// not cap code 0 (see isUnscoped).
+	// is not affected. Firmware's flood.max.unscoped.
 	// Default: 64.
 	MaxUnscopedFloodHops int
 
