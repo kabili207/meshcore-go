@@ -38,6 +38,7 @@ Ordered by priority.
 > | 3. Repeater telemetry subscribe and push | `aed8830` |
 > | 4. Companion `tz.offset` as a float | `26b6093` |
 > | 5. Code 0 comments now match firmware | `f62ff16` |
+> | Parity review fixes | `39f65d6` |
 >
 > `7e25fe0` does not set bit 8 in `ErrEvents`, which nothing fills in yet.
 
