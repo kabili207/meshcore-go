@@ -82,14 +82,27 @@ defaults 64/64/8) are a parity match as of v1.17, which added the same three tie
 
 **Shared CLI:** firmware's `CommonCLI` (~25 commands, ~40 config keys, used by all
 roles) maps to a shared `device/cli` dispatcher that the room and repeater both mount.
-The config/admin subset is implemented on both (get/set keys, `get acl`, `setperm`,
-`clock`, `time`/`reboot` via opt-in callbacks, `region`, `stats-*`, flood caps,
-`owner.info`, `advert.interval`, `multi.acks`, `advert`, `advert.zerohop`, and
-`get`/`set radio`); the repeater adds `neighbors`, `neighbor.remove`, and
-`discover.neighbors`. The
-remaining firmware commands are hardware/radio (gps, sensor, log, ota, tempradio,
-bridge.*, pwrmgt.*, radio tuning) and stay N/A. `stats-radio` returns `unsupported` in
-both roles.
+Both implement the config/admin subset with firmware's reply strings and
+rest-of-line values:
+- get/set keys, `setperm` and `region`
+- `clock`, `clock sync`, `time` and `reboot`, with the clock and reboot through
+  opt-in callbacks
+- flood caps, `owner.info`, `advert.interval`, `multi.acks`, `advert`,
+  `advert.zerohop`, `get`/`set radio` and `clear stats`
+- `get acl` and `stats-*` from the local console only, as in firmware
+
+The repeater adds `neighbors`, `neighbor.remove`, `discover.neighbors` and legacy
+plain-text CLI. The room server adds `room.post`.
+
+Missing commands that aren't hardware-related: `board`, `advert.loc`,
+`get`/`set prv.key`, `region load` and `region def`. The rest are hardware or
+radio (gps, sensor, log, ota, tempradio, bridge.*, pwrmgt.*, radio tuning) and stay
+N/A. `stats-radio` returns `unsupported` in both roles.
+
+The companion CLI takes the radio keys it keeps in its settings (`radio`, `af`,
+`dutycycle`, `tx`, `rxdelay`, `path.hash.mode`, `multi.acks`), but not the ones for
+hardware it doesn't model (`cad`, `int.thresh`, `radio.rxgain`,
+`agc.reset.interval`).
 
 ---
 
@@ -167,7 +180,8 @@ flood delay.
 
 ## Room server
 
-**Full / close:** sync loop (round-robin, 6s post-sync delay, 3-failure cap),
+**Full / close:** sync loop (round-robin, 6s post-sync delay, 3-failure cap, each
+push waiting for its ACK, 2s hold-off after a login or post),
 GET_TELEMETRY (guest to base-only), GET_ACCESS_LIST (admin-only), push to logged-in
 clients with correct authorship (`SIGNED_PLAIN` carrying the author's 4-byte pubkey
 prefix and original timestamp), adverts, path management, ACK receive, active-path
@@ -220,10 +234,10 @@ the other end of that link, a KISS transport so a Go node can drive such a modem
 Places where Go behaves differently from firmware on purpose. Each is recorded
 where it was decided.
 
-- **CLI reply style.** The repeater and room server CLI share Go's dispatcher, which
-  answers `get` with the bare value, `set` with `OK`, and errors as `Error: ...`.
-  Firmware answers `> value` and words errors per command. The companion CLI uses
-  firmware's exact strings, since apps parse them.
+- **CLI details.** `set radio` replies `OK`, not `OK - reboot to apply`, because
+  Go applies it at once. Setting the clock needs `OnSetClock`. `neighbor.remove`
+  with no key is refused, where firmware's empty prefix clears every neighbor.
+  Number keys refuse text that isn't a number, which firmware reads as 0.
 - **Anonymous contacts** keep their learned path when a real advert replaces them,
   and are left alone when the advert isn't auto-added. Firmware drops both. Our
   repeaters and room servers route replies to logged-in clients through these
