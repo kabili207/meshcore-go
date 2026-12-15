@@ -1,7 +1,6 @@
 package serial
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 
@@ -188,7 +187,7 @@ func ParseContact(payload []byte) (*Contact, error) {
 		Type:       payload[33],
 		Flags:      payload[34],
 		OutPathLen: payload[35],
-		Name:       cString(payload[100:132]),
+		Name:       codec.CString(payload[100:132]),
 		LastAdvert: binary.LittleEndian.Uint32(payload[132:136]),
 	}
 	copy(c.PublicKey[:], payload[1:33])
@@ -206,14 +205,6 @@ func ParseContact(payload []byte) (*Contact, error) {
 		}
 	}
 	return c, nil
-}
-
-// cString reads a NUL-terminated string from a fixed-width field.
-func cString(b []byte) string {
-	if i := bytes.IndexByte(b, 0); i >= 0 {
-		return string(b[:i])
-	}
-	return string(b)
 }
 
 // ParseGetChannel reads the channel index from a CMD_GET_CHANNEL frame.
@@ -241,7 +232,7 @@ func ParseSetChannel(payload []byte) (index uint8, name string, secret []byte, e
 		return 0, "", nil, ErrShortFrame
 	}
 	index = payload[1]
-	name = cString(payload[2:34])
+	name = codec.CString(payload[2:34])
 	secret = append([]byte(nil), payload[34:50]...)
 	return index, name, secret, nil
 }

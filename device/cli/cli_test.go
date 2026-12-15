@@ -184,3 +184,20 @@ func TestReplyTimestamp(t *testing.T) {
 		t.Errorf("ReplyTimestamp(1000, 1000) = %d, want 1001", got)
 	}
 }
+
+// Firmware skips leading spaces, then takes "NN|" as a reply prefix only when
+// more than four characters remain.
+func TestSplitReplyPrefix(t *testing.T) {
+	for _, tc := range []struct{ in, prefix, rest string }{
+		{"01|get name", "01|", "get name"},
+		{"  01|ver", "01|", "ver"},
+		{"01|v", "", "01|v"},
+		{"get name", "", "get name"},
+		{"   ab|c", "", "ab|c"},
+	} {
+		prefix, rest := SplitReplyPrefix(tc.in)
+		if prefix != tc.prefix || rest != tc.rest {
+			t.Errorf("SplitReplyPrefix(%q) = %q, %q, want %q, %q", tc.in, prefix, rest, tc.prefix, tc.rest)
+		}
+	}
+}

@@ -5,8 +5,10 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
+	"github.com/kabili207/meshcore-go/device/acl"
 	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/transport"
 )
@@ -96,6 +98,9 @@ func TestRepeaterRequest_AccessListAdmin(t *testing.T) {
 	n, ct := newTestRepeater(t, "adminpw", "guestpw")
 	client, _ := crypto.GenerateKeyPair()
 	n.base.processPacket(buildRepeaterLogin(t, n, client, 100, "adminpw"), transport.PacketSourceMQTT)
+	// Firmware lists every entry with permissions, and skips guests.
+	n.acl.AddClient(&acl.Client{ID: core.MeshCoreID{0xA1}, Permissions: codec.PermACLReadOnly})
+	n.acl.AddClient(&acl.Client{ID: core.MeshCoreID{0xA2}, Permissions: codec.PermACLGuest})
 
 	req := buildRepeaterReq(t, n, client, 200, codec.ReqTypeGetAccessList, []byte{0, 0})
 	n.base.processPacket(req, transport.PacketSourceMQTT)
@@ -109,11 +114,17 @@ func TestRepeaterRequest_AccessListAdmin(t *testing.T) {
 		t.Errorf("tag = %d, want 200", binary.LittleEndian.Uint32(pt[0:4]))
 	}
 	id := clientID(client)
-	if !bytes.Equal(pt[4:4+aclPrefixSize], id[:aclPrefixSize]) {
-		t.Errorf("entry prefix = %x, want %x", pt[4:4+aclPrefixSize], id[:aclPrefixSize])
+	if !bytes.Equal(pt[4:4+6], id[:6]) {
+		t.Errorf("entry prefix = %x, want %x", pt[4:4+6], id[:6])
 	}
-	if pt[4+aclPrefixSize] != codec.PermACLAdmin {
-		t.Errorf("entry perms = %d, want admin", pt[4+aclPrefixSize])
+	if pt[4+6] != codec.PermACLAdmin {
+		t.Errorf("entry perms = %d, want admin", pt[4+6])
+	}
+	if pt[11] != 0xA1 || pt[17] != codec.PermACLReadOnly {
+		t.Errorf("second entry = %x, want the read-only client", pt[11:18])
+	}
+	if len(pt) >= 25 && pt[18] != 0 {
+		t.Errorf("third entry = %x, want none (guests are skipped)", pt[18:25])
 	}
 }
 

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"sort"
 	"sync"
 
@@ -109,7 +110,7 @@ func (t *neighborTable) remove(prefix []byte) int {
 	kept := t.list[:0]
 	removed := 0
 	for _, n := range t.list {
-		if matchesPrefix(n.id[:], prefix) {
+		if bytes.HasPrefix(n.id[:], prefix) {
 			removed++
 			continue
 		}

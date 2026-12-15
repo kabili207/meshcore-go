@@ -249,6 +249,11 @@ func (b *BaseNode) handleAnonReq(pkt *codec.Packet, src transport.PacketSource) 
 	if pkt.IsFlood() {
 		reply.FloodPath = append([]byte{}, pkt.Path...) // non-nil even with no hops
 		reply.PathHashSize = pkt.PathHashSize
+	} else if ct := b.contacts.GetByPubKey(senderID); ct != nil && ct.HasDirectPath() {
+		// Firmware's chooseReplyRoute: answer a direct request from a known
+		// peer along its stored path, and flood only when there is none.
+		reply.DirectPath = append([]byte(nil), ct.OutPath...)
+		reply.DirectPathLen = ct.OutPathLen
 	}
 
 	b.emitEvent(&event.AnonRequestReceived{

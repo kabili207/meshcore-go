@@ -195,3 +195,63 @@ func TestRoomPeers_PersistedPathRestored(t *testing.T) {
 		t.Errorf("after a flood login path len = %d, want unknown", c.OutPathLen)
 	}
 }
+
+// Firmware's room server answers a direct login from a known client along the
+// client's stored path, not by flooding.
+func TestRoomLogin_DirectUsesStoredPath(t *testing.T) {
+	kp, _ := crypto.GenerateKeyPair()
+	client, _ := crypto.GenerateKeyPair()
+	n := newPeersTestRoom(t, kp, room.NewMemoryClientStore(20))
+	ct := &captureTransport{}
+	n.base.Router.AddTransport(ct, transport.PacketSourceMQTT)
+	n.base.processPacket(buildRoomLogin(t, n, client, 100, "adminpw"), transport.PacketSourceMQTT)
+
+	stored := []byte{0x31, 0x32}
+	c := n.base.Contacts().GetByPubKey(clientID(client))
+	c.OutPath = stored
+	c.OutPathLen = codec.PathInfo{HashSize: 1, HopCount: 2}.ToWireByte()
+
+	n.base.processPacket(buildRoomLogin(t, n, client, 200, "adminpw"), transport.PacketSourceMQTT)
+	resp := lastResponse(ct)
+	if resp == nil {
+		t.Fatal("expected a login response")
+	}
+	if !resp.IsDirect() || !bytes.Equal(resp.Path, stored) {
+		t.Errorf("login response route=%d path=%x, want direct along %x", resp.RouteType(), resp.Path, stored)
+	}
+}
+
+// Firmware's room login response sets byte 6 to 2 only for a client with no
+// permissions; a read-only client gets 0.
+func TestRoomLogin_ResponseKind(t *testing.T) {
+	kp, _ := crypto.GenerateKeyPair()
+	client, _ := crypto.GenerateKeyPair()
+	clients := room.NewMemoryClientStore(20)
+	if _, err := clients.AddClient(&room.ClientInfo{Client: acl.Client{
+		ID: clientID(client), Permissions: codec.PermACLReadOnly, OutPathLen: acl.PathUnknown,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	n := newPeersTestRoom(t, kp, clients)
+	ct := &captureTransport{}
+	n.base.Router.AddTransport(ct, transport.PacketSourceMQTT)
+
+	n.base.processPacket(buildRoomLogin(t, n, client, 100, ""), transport.PacketSourceMQTT)
+	resp := lastResponse(ct)
+	if resp == nil {
+		t.Fatal("expected a login response")
+	}
+	addr, err := codec.ParseAddressedPayload(resp.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomPub := n.base.PublicKey()
+	secret, _ := crypto.ComputeSharedSecret(client.PrivateKey, roomPub[:])
+	pt, err := crypto.DecryptAddressedWithSecret(codec.PrependMAC(addr.MAC, addr.Ciphertext), secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pt[6] != 0 || pt[7] != codec.PermACLReadOnly {
+		t.Errorf("response kind=%d perms=%d, want 0 and read-only", pt[6], pt[7])
+	}
+}

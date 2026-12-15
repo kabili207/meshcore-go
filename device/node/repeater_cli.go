@@ -41,14 +41,7 @@ func (n *RepeaterNode) handleCLIMessage(evt *event.TextMessageReceived) {
 		return
 	}
 
-	cmd := evt.Message
-	// Strip the optional companion "NN|" prefix and reflect it in the reply so
-	// the app can correlate command/response pairs.
-	prefix := ""
-	if len(cmd) > 4 && cmd[2] == '|' {
-		prefix = cmd[:3]
-		cmd = cmd[3:]
-	}
+	prefix, cmd := cli.SplitReplyPrefix(evt.Message)
 
 	reply := n.cli.Execute(cmd)
 	if reply == "" {
@@ -212,16 +205,4 @@ func onOff(b bool) string {
 		return "on"
 	}
 	return "off"
-}
-
-func matchesPrefix(full, prefix []byte) bool {
-	if len(prefix) > len(full) {
-		return false
-	}
-	for i, b := range prefix {
-		if full[i] != b {
-			return false
-		}
-	}
-	return true
 }

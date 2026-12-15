@@ -1,7 +1,6 @@
 package node
 
 import (
-	"crypto/rand"
 	"encoding/binary"
 
 	"github.com/kabili207/meshcore-go/core/codec"
@@ -12,10 +11,6 @@ import (
 
 // RepeaterFirmwareVersion is the protocol version reported in login responses.
 const RepeaterFirmwareVersion = 0x01
-
-// loginResponseSize is timestamp(4) + resp_type(1) + legacy(1) + admin_flag(1) +
-// perms(1) + random(4) + version(1).
-const loginResponseSize = 13
 
 // dispatchEvents routes BaseNode events to the repeater's admin handlers.
 func (n *RepeaterNode) dispatchEvents(evt any) {
@@ -48,7 +43,7 @@ func (n *RepeaterNode) handleLogin(evt *event.AnonRequestReceived) {
 	}
 
 	senderTimestamp := binary.LittleEndian.Uint32(evt.Plaintext[0:4])
-	password := nullTerminated(evt.Plaintext[4:])
+	password := codec.CString(evt.Plaintext[4:])
 	senderID := evt.From
 
 	existing := n.acl.GetClient(senderID)
@@ -116,8 +111,7 @@ func (n *RepeaterNode) handleLogin(evt *event.AnonRequestReceived) {
 	n.log.Info("repeater client logged in", "peer", senderID.String(), "perms", perm)
 
 	resp := buildRepeaterLoginResponse(nowTS, uint8(perm))
-	rc := n.anonReplyContext(evt, nil, 0, false)
-	if err := n.base.SendReply(rc, senderID, codec.PayloadTypeResponse, resp); err != nil {
+	if err := n.base.SendReply(evt.Reply, senderID, codec.PayloadTypeResponse, resp); err != nil {
 		n.log.Warn("failed to send login response", "error", err)
 	}
 }
@@ -129,29 +123,12 @@ func (n *RepeaterNode) syncPeers() {
 	}
 }
 
-// buildRepeaterLoginResponse builds the 13-byte login-OK response. The admin flag
-// (byte 6) is 1 for admins and 0 otherwise, matching the firmware repeater.
+// buildRepeaterLoginResponse builds the login-OK response. Firmware's repeater
+// sets byte 6 to 1 for admins and 0 otherwise.
 func buildRepeaterLoginResponse(nowTS uint32, perms uint8) []byte {
-	resp := make([]byte, loginResponseSize)
-	binary.LittleEndian.PutUint32(resp[0:4], nowTS)
-	resp[4] = codec.RespServerLoginOK
-	resp[5] = 0 // legacy keep-alive interval (unused)
+	var kind uint8
 	if perms&codec.PermACLRoleMask == codec.PermACLAdmin {
-		resp[6] = 1
+		kind = 1
 	}
-	resp[7] = perms
-	// Random blob so retransmitted responses have distinct packet hashes.
-	_, _ = rand.Read(resp[8:12])
-	resp[12] = RepeaterFirmwareVersion
-	return resp
-}
-
-// nullTerminated returns the bytes of data up to the first NUL as a string.
-func nullTerminated(data []byte) string {
-	for i, b := range data {
-		if b == 0 {
-			return string(data[:i])
-		}
-	}
-	return string(data)
+	return acl.LoginOK(nowTS, kind, perms, RepeaterFirmwareVersion)
 }

@@ -10,10 +10,6 @@ const (
 	// timestamp(4) + sync_since(4) + password(at least 1 null byte).
 	loginDataMinSize = 9
 
-	// loginResponseSize is the size of the login response content.
-	// timestamp(4) + resp_type(1) + legacy(1) + admin_flag(1) + perms(1) + random(4) + version(1)
-	loginResponseSize = 13
-
 	// FirmwareVersion is the protocol version reported in login responses.
 	FirmwareVersion = 0x01
 )
@@ -37,14 +33,4 @@ func (s *Server) resolvePermissions(existing *ClientInfo, password string) int {
 		AllowOpen:     s.cfg.AllowReadOnly,
 		OpenPerms:     codec.PermACLGuest,
 	}.Resolve(existingPerms, password)
-}
-
-// extractNullTerminated extracts a null-terminated string from data.
-func extractNullTerminated(data []byte) string {
-	for i, b := range data {
-		if b == 0 {
-			return string(data[:i])
-		}
-	}
-	return string(data)
 }

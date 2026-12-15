@@ -13,15 +13,6 @@ import (
 )
 
 const (
-	// maxRepeaterReplySize caps a response payload (firmware reply_data budget).
-	maxRepeaterReplySize = 60
-
-	// aclPrefixSize is the pubkey prefix length in an access-list entry.
-	aclPrefixSize = 6
-
-	// aclEntrySize is one access-list entry: 6-byte prefix + permissions byte.
-	aclEntrySize = aclPrefixSize + 1
-
 	// maxNeighborResultBytes caps the neighbor entries in a GET_NEIGHBOURS reply
 	// (firmware results_buffer is 130 bytes).
 	maxNeighborResultBytes = 130
@@ -120,27 +111,10 @@ func (n *RepeaterNode) sendTelemetry(reply event.ReplyContext, to core.MeshCoreI
 // tag-prefixed list of [6-byte pubkey prefix][permissions] entries. Deleted or
 // guest (permissions == 0) entries are skipped, matching the firmware.
 func (n *RepeaterNode) sendAccessList(reply event.ReplyContext, to core.MeshCoreID, tag uint32, reqData []byte) bool {
-	if len(reqData) >= 2 && (reqData[0] != 0 || reqData[1] != 0) {
-		return false // reserved params must be zero
+	resp, ok := acl.AccessList(n.acl, tag, reqData, func(c *acl.Client) bool { return c.Permissions != 0 })
+	if !ok {
+		return false
 	}
-
-	resp := make([]byte, 4, maxRepeaterReplySize)
-	binary.LittleEndian.PutUint32(resp[0:4], tag)
-
-	n.acl.ForEach(func(c *acl.Client) bool {
-		if c.Permissions == 0 {
-			return true
-		}
-		if len(resp)+aclEntrySize > maxRepeaterReplySize {
-			return false
-		}
-		entry := make([]byte, aclEntrySize)
-		copy(entry[0:aclPrefixSize], c.ID[:aclPrefixSize])
-		entry[aclPrefixSize] = c.Permissions
-		resp = append(resp, entry...)
-		return true
-	})
-
 	if err := n.base.SendReply(reply, to, codec.PayloadTypeResponse, resp); err != nil {
 		n.log.Warn("failed to send access list", "error", err)
 	}

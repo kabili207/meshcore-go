@@ -56,12 +56,7 @@ func (s *Server) handleRemoteCLI(e *event.TextMessageReceived) bool {
 // commands that need hardware report "Unknown command", as firmware does for
 // anything it doesn't handle.
 func (s *Server) runCLI(command string) string {
-	command = strings.TrimLeft(command, " ")
-	// Optional "NN|" prefix the app uses to match replies to commands.
-	prefix := ""
-	if len(command) > 4 && command[2] == '|' {
-		prefix, command = command[:3], command[3:]
-	}
+	prefix, command := cli.SplitReplyPrefix(command)
 	reply, ok := s.cliCommand(command)
 	if !ok {
 		reply = "Unknown command"

@@ -1,7 +1,6 @@
 package room
 
 import (
-	"crypto/rand"
 	"encoding/binary"
 
 	"github.com/kabili207/meshcore-go/core"
@@ -35,7 +34,7 @@ func (s *Server) HandleLogin(evt *event.AnonRequestReceived) {
 
 	senderTimestamp := binary.LittleEndian.Uint32(evt.Plaintext[0:4])
 	senderSyncSince := binary.LittleEndian.Uint32(evt.Plaintext[4:8])
-	password := extractNullTerminated(evt.Plaintext[8:])
+	password := codec.CString(evt.Plaintext[8:])
 
 	senderID := evt.From
 
@@ -102,24 +101,16 @@ func (s *Server) HandleLogin(evt *event.AnonRequestReceived) {
 
 // sendLoginResponseEvent sends a login OK response using the event-based sender.
 func (s *Server) sendLoginResponseEvent(reply event.ReplyContext, recipientID core.MeshCoreID, perms uint8, nowTS uint32) {
-	resp := make([]byte, loginResponseSize)
-	binary.LittleEndian.PutUint32(resp[0:4], nowTS)
-	resp[4] = codec.RespServerLoginOK
-	resp[5] = 0
-
-	switch perms & codec.PermACLRoleMask {
-	case codec.PermACLAdmin:
-		resp[6] = 1
-	case codec.PermACLGuest, codec.PermACLReadOnly:
-		resp[6] = 2
-	default:
-		resp[6] = 0
+	// Firmware's room server sets byte 6 to 1 for admins, 2 for a client with
+	// no permissions, and 0 otherwise.
+	var kind uint8
+	switch {
+	case perms&codec.PermACLRoleMask == codec.PermACLAdmin:
+		kind = 1
+	case perms == 0:
+		kind = 2
 	}
-
-	resp[7] = perms
-	// Random blob so retransmitted login responses have distinct packet hashes.
-	_, _ = rand.Read(resp[8:12])
-	resp[12] = FirmwareVersion
+	resp := acl.LoginOK(nowTS, kind, perms, FirmwareVersion)
 
 	if s.sender != nil {
 		if err := s.sender.SendReply(reply, recipientID, codec.PayloadTypeResponse, resp); err != nil {
@@ -203,12 +194,7 @@ func (s *Server) HandleTextMessage(evt *event.TextMessageReceived) {
 
 // handleCLICommandEvent processes a CLI command and sends the reply via the event-based sender.
 func (s *Server) handleCLICommandEvent(reply event.ReplyContext, senderID core.MeshCoreID, cmd string, cmdTS uint32) {
-	// Strip optional companion radio prefix
-	prefix := ""
-	if len(cmd) > 4 && cmd[2] == '|' {
-		prefix = cmd[:3]
-		cmd = cmd[3:]
-	}
+	prefix, cmd := cli.SplitReplyPrefix(cmd)
 
 	s.log.Debug("cli command",
 		"peer", senderID.String(),
@@ -342,45 +328,16 @@ func (s *Server) handleGetTelemetryEvent(reply event.ReplyContext, tag uint32, c
 	}
 }
 
-const (
-	// aclEntrySize is the wire size of one ACL entry in GET_ACCESS_LIST responses:
-	// pubkey_prefix(6) + permissions(1).
-	aclEntrySize = 7
-
-	// aclPrefixSize is the number of public key bytes included per ACL entry.
-	aclPrefixSize = 6
-
-	// maxReplySize is the maximum plaintext response size (firmware: sizeof(reply_data)).
-	// The firmware uses a 60-byte buffer: tag(4) + up to 56 bytes of data.
-	maxReplySize = 60
-)
-
 // handleGetAccessListEvent handles GET_ACCESS_LIST using the event-based sender.
 func (s *Server) handleGetAccessListEvent(reply event.ReplyContext, tag uint32, client *ClientInfo, senderID core.MeshCoreID, requestData []byte) {
 	if !client.IsAdmin() {
 		return
 	}
 
-	if len(requestData) >= 2 && (requestData[0] != 0 || requestData[1] != 0) {
+	resp, ok := acl.AccessList(s.cfg.Clients, tag, requestData, (*acl.Client).IsAdmin)
+	if !ok {
 		return
 	}
-
-	resp := make([]byte, 4, maxReplySize)
-	binary.LittleEndian.PutUint32(resp[0:4], tag)
-
-	s.cfg.Clients.ForEach(func(c *ClientInfo) bool {
-		if !c.IsAdmin() {
-			return true
-		}
-		if len(resp)+aclEntrySize > maxReplySize {
-			return false
-		}
-		entry := make([]byte, aclEntrySize)
-		copy(entry[0:aclPrefixSize], c.ID[:aclPrefixSize])
-		entry[aclPrefixSize] = c.Permissions
-		resp = append(resp, entry...)
-		return true
-	})
 
 	if s.sender != nil {
 		s.sender.SendReply(reply, senderID, codec.PayloadTypeResponse, resp)

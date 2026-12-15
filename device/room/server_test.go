@@ -1256,6 +1256,11 @@ func TestRequest_GetAccessList_Admin(t *testing.T) {
 		t.Fatalf("expected at least %d bytes, got %d", expectedContentSize, len(plaintext))
 	}
 
+	// Firmware's room lists admins only, so the read-write client is absent.
+	if len(plaintext) >= 25 && !bytes.Equal(plaintext[18:24], make([]byte, 6)) {
+		t.Errorf("third entry = %x, want none", plaintext[18:25])
+	}
+
 	// Each entry: 6-byte pubkey prefix + 1-byte permissions
 	for i := 0; i < 2; i++ {
 		entryStart := 4 + i*7
@@ -1523,29 +1528,5 @@ func TestServerStats_MarshalBinary(t *testing.T) {
 	}
 	if v := binary.LittleEndian.Uint16(data[50:52]); v != 45 {
 		t.Errorf("offset 50 n_post_push: expected 45, got %d", v)
-	}
-}
-
-// --- extractNullTerminated tests ---
-
-func TestExtractNullTerminated(t *testing.T) {
-	tests := []struct {
-		name  string
-		input []byte
-		want  string
-	}{
-		{"empty", []byte{0}, ""},
-		{"simple", []byte{'h', 'i', 0}, "hi"},
-		{"no null", []byte{'h', 'i'}, "hi"},
-		{"early null", []byte{'a', 0, 'b', 'c'}, "a"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := extractNullTerminated(tt.input)
-			if got != tt.want {
-				t.Errorf("extractNullTerminated(%v) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
 	}
 }

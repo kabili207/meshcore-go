@@ -2,7 +2,8 @@ package serial
 
 import (
 	"encoding/binary"
-	"unicode/utf8"
+
+	"github.com/kabili207/meshcore-go/core/codec"
 )
 
 // Advertised node/adv types reported in SELF_INFO and Contact frames. These
@@ -411,14 +412,7 @@ func EncodeChannelMsgRecv(v3 bool, snr int8, channelIdx, pathLen, txtType uint8,
 // MaxFrameSize, as firmware does for received messages. Firmware cuts by byte;
 // this backs up to a rune boundary so the app never gets a partial character.
 func fitFrame(text string, header int) string {
-	n := MaxFrameSize - header
-	if len(text) <= n {
-		return text
-	}
-	for n > 0 && !utf8.RuneStart(text[n]) {
-		n--
-	}
-	return text[:n]
+	return codec.TruncateUTF8(text, MaxFrameSize-header)
 }
 
 // EncodeBattAndStorage builds a RESP_CODE_BATT_AND_STORAGE payload (reply to

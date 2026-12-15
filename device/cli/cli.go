@@ -34,6 +34,17 @@ var ErrBadNameChars = errors.New("bad chars")
 // switch back to receive.
 const ReplyDelay = 600 * time.Millisecond
 
+// SplitReplyPrefix drops leading spaces from a command line, then splits off
+// the optional "NN|" prefix a companion app adds so it can match replies to
+// commands. The reply must start with the same prefix, as in firmware.
+func SplitReplyPrefix(cmd string) (prefix, rest string) {
+	cmd = strings.TrimLeft(cmd, " ")
+	if len(cmd) > 4 && cmd[2] == '|' {
+		return cmd[:3], cmd[3:]
+	}
+	return "", cmd
+}
+
 // ReplyTimestamp returns the timestamp for a CLI reply, given the caller's
 // unique current time and the command's own timestamp. The apps' CLI view
 // can't tell a reply from its command when the two match, so firmware bumps

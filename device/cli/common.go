@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/device/router"
@@ -162,7 +161,7 @@ type Passwords struct {
 // value can be restored with Load like any other setting.
 func PasswordKeys(d *Dispatcher, p Passwords) {
 	d.Key("password", ConfigKey{Set: func(v string) error {
-		v = truncate(v, MaxPasswordLen)
+		v = codec.TruncateUTF8(v, MaxPasswordLen)
 		if v == *p.Guest || (*p.ReadOnly != "" && v == *p.ReadOnly) {
 			return errors.New("must differ from guest and ro passwords")
 		}
@@ -181,7 +180,7 @@ func PasswordKeys(d *Dispatcher, p Passwords) {
 	d.Key("guest.password", ConfigKey{
 		Get: func() string { return *p.Guest },
 		Set: func(v string) error {
-			v = truncate(v, MaxPasswordLen)
+			v = codec.TruncateUTF8(v, MaxPasswordLen)
 			if v != "" && (v == *p.Admin || v == *p.ReadOnly) {
 				return errors.New("must differ from admin and ro passwords")
 			}
@@ -193,7 +192,7 @@ func PasswordKeys(d *Dispatcher, p Passwords) {
 	d.Key("ro.password", ConfigKey{
 		Get: func() string { return *p.ReadOnly },
 		Set: func(v string) error {
-			v = truncate(v, MaxPasswordLen)
+			v = codec.TruncateUTF8(v, MaxPasswordLen)
 			if v != "" && (v == *p.Admin || v == *p.Guest) {
 				return errors.New("must differ from admin and guest passwords")
 			}
@@ -202,17 +201,6 @@ func PasswordKeys(d *Dispatcher, p Passwords) {
 		},
 		AllowEmpty: true,
 	})
-}
-
-// truncate cuts s to at most n bytes, backing up to a rune boundary.
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }
 
 // IdentityKeys registers the name, lat and lon keys over the app data a node

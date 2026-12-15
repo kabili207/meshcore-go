@@ -1,7 +1,6 @@
 package router
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -408,7 +407,7 @@ func (m *RegionMap) UnmarshalBinary(data []byte) error {
 		r := RegionEntry{
 			ID:     binary.LittleEndian.Uint16(data[off : off+2]),
 			Parent: binary.LittleEndian.Uint16(data[off+2 : off+4]),
-			Name:   trimName(data[off+4 : off+4+regionNameField]),
+			Name:   codec.CString(data[off+4 : off+4+regionNameField]),
 			Flags:  data[off+4+regionNameField],
 		}
 		off += regionEntrySize
@@ -426,12 +425,4 @@ func truncateName(name string) string {
 		return name[:regionNameField-1]
 	}
 	return name
-}
-
-// trimName reads a fixed-width, NUL-padded name field into a Go string.
-func trimName(b []byte) string {
-	if i := bytes.IndexByte(b, 0); i >= 0 {
-		return string(b[:i])
-	}
-	return string(b)
 }

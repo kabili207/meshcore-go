@@ -169,3 +169,25 @@ func validUTF8Prefix(s string, maxBytes int) string {
 	}
 	return s[:end]
 }
+
+// TruncateUTF8 cuts s to at most n bytes, backing up so no character is split.
+func TruncateUTF8(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// CString returns b up to its first NUL, as firmware reads a C string.
+func CString(b []byte) string {
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		return string(b[:i])
+	}
+	return string(b)
+}

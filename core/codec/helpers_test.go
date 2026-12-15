@@ -47,3 +47,38 @@ func TestValidTxtMsgText_SignedSkipsPrefix(t *testing.T) {
 		t.Error("signed text shorter than its header was accepted")
 	}
 }
+
+func TestCString(t *testing.T) {
+	for _, tc := range []struct {
+		in   []byte
+		want string
+	}{
+		{[]byte{0}, ""},
+		{[]byte("hi\x00"), "hi"},
+		{[]byte("hi"), "hi"},
+		{[]byte("a\x00bc"), "a"},
+	} {
+		if got := CString(tc.in); got != tc.want {
+			t.Errorf("CString(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestTruncateUTF8(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"hello", 10, "hello"},
+		{"hello", 3, "hel"},
+		{"héllo", 2, "h"},
+		{"héllo", 3, "hé"},
+		{"hello", 0, ""},
+		{"hello", -1, ""},
+	} {
+		if got := TruncateUTF8(tc.in, tc.n); got != tc.want {
+			t.Errorf("TruncateUTF8(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+		}
+	}
+}

@@ -31,7 +31,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/clock"
@@ -825,7 +824,7 @@ func (s *Server) dispatch(ss *session, payload []byte) error {
 
 	case serial.CmdSetAdvertName:
 		if name, err := serial.ParseSetAdvertName(payload); err == nil {
-			name = truncateUTF8(name, maxNameLen)
+			name = codec.TruncateUTF8(name, maxNameLen)
 			s.setName(name)
 			s.log.Info("advert name set", "name", name)
 		}
@@ -1307,7 +1306,7 @@ func (s *Server) sendChannelMsg(ss *session, payload []byte) error {
 		err = s.sendChanMsg(ss.ctx, key, name, req.Text, req.SenderTS)
 	} else {
 		prefix := name + ": "
-		err = s.sendChannel(ss.ctx, key, prefix+truncateUTF8(req.Text, codec.MaxTextLen-len(prefix)))
+		err = s.sendChannel(ss.ctx, key, prefix+codec.TruncateUTF8(req.Text, codec.MaxTextLen-len(prefix)))
 	}
 	if err != nil {
 		s.log.Warn("channel send failed", "channel", req.ChannelIdx, "error", err)
@@ -2378,17 +2377,3 @@ func degToFixed(deg float64) int32 {
 // maxNameLen is the longest node name firmware stores (node_name[32] with
 // its terminator).
 const maxNameLen = 31
-
-// truncateUTF8 cuts s to at most n bytes without splitting a character.
-func truncateUTF8(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}

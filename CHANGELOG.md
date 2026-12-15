@@ -131,6 +131,10 @@ contain breaking changes; those are called out explicitly below.
 - **`acl.ApplyPermissions`, `acl.SyncPeers` and `acl.RecordPath`**, the
   `setperm`, peer table and PATH handling both roles share.
 - `room.Server.HandleContactPathUpdated`, which `RoomNode` wires up.
+- `acl.LoginOK` and `acl.AccessList`, the login and GET_ACCESS_LIST responses
+  both roles build. `cli.SplitReplyPrefix` handles the app's `NN|` reply
+  prefix, and `codec.TruncateUTF8` and `codec.CString` replace the private
+  copies each package kept.
 - **Room server `ro.password`**, with `room.ServerConfig.ReadOnlyPassword`
   behind it. As in firmware's room server it is not used at login; it only
   has to differ from the admin and room passwords.
@@ -217,6 +221,17 @@ contain breaking changes; those are called out explicitly below.
 - **`setperm` updates the peer table at once**, so a client it adds can send
   commands straight away and one it removes can't. On the room server it also
   clears `Shared`, as on the repeater.
+- **A direct login to the room server is answered direct** along the client's
+  stored path, as the repeater already did. Firmware's room floods only when
+  it has no path. The lookup now happens in `BaseNode` for every anonymous
+  request.
+- **GET_ACCESS_LIST returns up to 23 entries** on both roles, where it stopped
+  at 8. Firmware's loop can reach 25, but past 23 the reply no longer fits in a
+  datagram and firmware sends nothing; Go stops at 23 instead.
+- **The room's login response reports 0 in byte 6 for read-only clients.**
+  Firmware sets 2 only for a client with no permissions.
+- **Leading spaces before an `NN|` prefix are skipped** on the repeater and
+  room server, as in firmware, so the prefix still comes back in the reply.
 ### Deprecated
 
 - **`router.Config.DefaultReplyScope`.** It stood in for firmware's
