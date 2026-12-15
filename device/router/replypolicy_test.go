@@ -151,3 +151,19 @@ func TestReplyScope_CarriesMatchingScope(t *testing.T) {
 		t.Error("the originating region should match the reply's transport code")
 	}
 }
+
+func TestResolveReplyScope_DefaultRegionWins(t *testing.T) {
+	r, _ := newScopeTestRouter(t, TransportKeyFromRegion("#fallback"))
+	rm := r.RegionMap()
+	rm.SetDefaultRegion(rm.PutRegion("#home", 0, 2))
+
+	pkt := codec.NewPacket(codec.PayloadTypeReq, codec.RouteTypeDirect, []byte{0x01})
+	if got := r.ResolveReplyScope(pkt); got != TransportKeyFromRegion("#home") {
+		t.Error("the region map's default region should be used ahead of DefaultReplyScope")
+	}
+
+	rm.SetDefaultRegion(nil)
+	if got := r.ResolveReplyScope(pkt); got != TransportKeyFromRegion("#fallback") {
+		t.Error("with no default region, DefaultReplyScope should apply")
+	}
+}

@@ -49,9 +49,20 @@ contain breaking changes; those are called out explicitly below.
   repeater CLI gains `guest.password` and `ro.password` keys. `set ro.password`
   with no value clears it, through the new `cli.ConfigKey.AllowEmpty`.
 - `acl.Client.Shared` and `acl.Authenticator.ReadOnlyPassword`.
+- **`region default`** sets the region a node falls back to for scope, as in
+  firmware since v1.15. With no argument it shows the current one, and
+  `region default <null>` clears it. A name that doesn't exist is created,
+  and the region always gets flood allowed. The change is saved right away.
+  `RegionMap.DefaultRegion` and `SetDefaultRegion` expose it. It is stored in
+  the `/regions2` header bytes that firmware uses, where Go wrote zeros
+  before, so existing files load with no default.
+  `RegionMap.TransportKeysFor` returns a region's keys.
 
 ### Changed
 
+- **Flooded replies use the default region's scope** when the request's scope
+  can't be determined. It takes precedence over `router.Config.DefaultReplyScope`,
+  which still applies when no default region is set.
 - **Guest and read-only logins on a repeater are shared logins.** They are
   marked `acl.Client.Shared`, never change the role of a saved client, and
   never evict one. An admin who logs in with the guest password stays an admin,

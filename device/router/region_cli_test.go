@@ -162,3 +162,47 @@ var errTest = errTestType("boom")
 type errTestType string
 
 func (e errTestType) Error() string { return string(e) }
+
+func TestRegionCLIDefault(t *testing.T) {
+	m := NewRegionMap(nil)
+	saves := 0
+	save := func() error { saves++; return nil }
+
+	if got := runCLI(m, "default", save); got != " default scope is <null>" {
+		t.Errorf("default (unset): %q", got)
+	}
+
+	// An unknown name is created, and the default always allows flood.
+	if got := runCLI(m, "default #metro", save); got != " default scope is now #metro" {
+		t.Errorf("default create: %q", got)
+	}
+	def := m.DefaultRegion()
+	if def == nil || def.Name != "#metro" || def.Parent != 0 {
+		t.Fatalf("default region = %+v, want #metro under the wildcard", def)
+	}
+	if def.Flags&RegionDenyFlood != 0 {
+		t.Error("a new default region should allow flood")
+	}
+
+	runCLI(m, "put #us", nil)
+	runCLI(m, "denyf us", nil)
+	if got := runCLI(m, "default us", save); got != " default scope is now #us" {
+		t.Errorf("default existing: %q", got)
+	}
+	if m.FindByName("us").Flags&RegionDenyFlood != 0 {
+		t.Error("setting an existing region as default should allow flood on it")
+	}
+	if got := runCLI(m, "default", save); got != " default scope is #us" {
+		t.Errorf("default (after set): %q", got)
+	}
+
+	if got := runCLI(m, "default <null>", save); got != " default scope is now <null>" {
+		t.Errorf("default clear: %q", got)
+	}
+	if m.DefaultRegion() != nil {
+		t.Error("default region should be cleared")
+	}
+	if saves != 3 {
+		t.Errorf("saves = %d, want 3 (each change saves)", saves)
+	}
+}

@@ -174,7 +174,8 @@ type Config struct {
 	//
 	// A reply to a request that arrived on a known scope always mirrors that
 	// scope instead, and a request that was deliberately un-scoped is answered
-	// un-scoped. Falls back to SendScope when null. See ResolveReplyScope.
+	// un-scoped. A RegionMap default region ("region default") takes precedence,
+	// and SendScope is used when both are unset. See ResolveReplyScope.
 	DefaultReplyScope TransportKey
 
 	// RegionMap, when set, applies region policy to flood forwarding: a scoped

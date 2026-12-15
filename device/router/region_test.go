@@ -221,9 +221,14 @@ func TestRegionMarshalRoundTrip(t *testing.T) {
 	allowFlood(na)
 	us := m.PutRegion("#us", na.ID, 0)
 	m.SetHomeRegion(us)
+	m.SetDefaultRegion(na)
 	m.Wildcard().Flags = RegionDenyFlood
 
 	data := m.MarshalBinary()
+	// Firmware keeps default_id at bytes 3-4 and home_id at 5-6.
+	if data[3] != byte(na.ID) || data[5] != byte(us.ID) {
+		t.Errorf("header = % x, want default %d at 3 and home %d at 5", data[:regionHeaderSize], na.ID, us.ID)
+	}
 	if want := regionHeaderSize + 2*regionEntrySize; len(data) != want {
 		t.Fatalf("marshaled size = %d, want %d", len(data), want)
 	}
@@ -252,6 +257,9 @@ func TestRegionMarshalRoundTrip(t *testing.T) {
 	}
 	if m2.HomeRegion() == nil || m2.HomeRegion().ID != us.ID {
 		t.Error("home region not restored")
+	}
+	if m2.DefaultRegion() == nil || m2.DefaultRegion().ID != na.ID {
+		t.Error("default region not restored")
 	}
 
 	// next_id must survive so new ids don't collide with restored ones.

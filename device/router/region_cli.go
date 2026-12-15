@@ -11,8 +11,8 @@ import (
 //
 // The save callback persists the map for the "region save" command (typically
 // storing MarshalBinary output); pass nil if persistence is unavailable, in
-// which case "region save" reports it is unsupported. All other subcommands
-// mutate the in-memory map directly.
+// which case "region save" reports it is unsupported. "region default" also
+// saves, as in firmware. All other subcommands mutate the in-memory map directly.
 //
 // The firmware's stateful "region load" bulk-import session is not supported.
 //
@@ -78,6 +78,31 @@ func (m *RegionMap) HandleCLICommand(args []string, save func() error) string {
 		}
 		return " home is " + name
 
+	case "default":
+		if len(args) < 2 {
+			name := "<null>"
+			if def := m.DefaultRegion(); def != nil {
+				name = def.Name
+			}
+			return " default scope is " + name
+		}
+		if args[1] == "<null>" {
+			m.SetDefaultRegion(nil)
+			saveQuietly(save)
+			return " default scope is now <null>"
+		}
+		def := m.FindByNamePrefix(args[1])
+		if def == nil {
+			def = m.PutRegion(args[1], 0, 0)
+		}
+		if def == nil {
+			return "Err - region table full"
+		}
+		def.Flags = 0 // the default scope must allow flood
+		m.SetDefaultRegion(def)
+		saveQuietly(save)
+		return " default scope is now " + def.Name
+
 	case "put":
 		if len(args) < 2 {
 			return "Err - ??"
@@ -138,4 +163,12 @@ func (m *RegionMap) regionArg(args []string) *RegionEntry {
 		return nil
 	}
 	return m.FindByNamePrefix(args[1])
+}
+
+// saveQuietly persists after a "region default" change, as firmware does without
+// a separate "region save". Like firmware, a failed save is not reported.
+func saveQuietly(save func() error) {
+	if save != nil {
+		_ = save()
+	}
 }

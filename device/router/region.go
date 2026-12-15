@@ -26,11 +26,12 @@ import (
 //   - "name"  — implicit hashtag region; treated as "#name" (the key derivation
 //     normalizes the leading '#'), so "us" and "#us" are the same region.
 type RegionMap struct {
-	store    *TransportKeyStore
-	nextID   uint16
-	homeID   uint16
-	regions  []RegionEntry
-	wildcard RegionEntry
+	store     *TransportKeyStore
+	nextID    uint16
+	homeID    uint16
+	defaultID uint16
+	regions   []RegionEntry
+	wildcard  RegionEntry
 }
 
 const (
@@ -50,7 +51,7 @@ const (
 	RegionDenyDirect = 0x02
 
 	// On-disk layout sizes for the firmware "/regions2" format.
-	regionHeaderSize = 10  // 5 reserved + home_id(2) + wildcard flags(1) + next_id(2)
+	regionHeaderSize = 10  // 3 reserved + default_id(2) + home_id(2) + wildcard flags(1) + next_id(2)
 	regionEntrySize  = 164 // id(2) + parent(2) + name(31) + flags(1) + 128 reserved
 )
 
@@ -236,6 +237,34 @@ func (m *RegionMap) SetHomeRegion(home *RegionEntry) {
 	m.homeID = home.ID
 }
 
+// DefaultRegion returns the default scope region set with "region default", or
+// nil when none is set or it has been removed. Firmware's getDefaultRegion.
+func (m *RegionMap) DefaultRegion() *RegionEntry {
+	if m.defaultID == 0 {
+		return nil
+	}
+	return m.FindByID(m.defaultID)
+}
+
+// SetDefaultRegion sets the default scope region (nil clears it).
+func (m *RegionMap) SetDefaultRegion(def *RegionEntry) {
+	if def == nil {
+		m.defaultID = 0
+		return
+	}
+	m.defaultID = def.ID
+}
+
+// TransportKeysFor returns the keys a region's scope is sent and matched with:
+// the key store's keys for a "$" private region, otherwise the one key derived
+// from its name. Firmware's getTransportKeysFor.
+func (m *RegionMap) TransportKeysFor(region *RegionEntry) []TransportKey {
+	if len(region.Name) > 0 && region.Name[0] == '$' {
+		return m.store.LoadKeysFor(region.ID)
+	}
+	return []TransportKey{TransportKeyFromRegion(region.Name)}
+}
+
 // RemoveRegion removes a region. It fails for the wildcard, for a region that
 // still has child regions, or for a region not in the map.
 func (m *RegionMap) RemoveRegion(region *RegionEntry) bool {
@@ -332,12 +361,13 @@ func (m *RegionMap) printChildren(w io.Writer, parent *RegionEntry, indent int) 
 }
 
 // MarshalBinary encodes the map in the firmware's "/regions2" file format: a
-// 10-byte header (5 reserved bytes, home id, wildcard flags, next id) followed
+// 10-byte header (3 reserved bytes, default id, home id, wildcard flags, next id) followed
 // by one 164-byte record per region. All integers are little-endian.
 func (m *RegionMap) MarshalBinary() []byte {
 	buf := make([]byte, regionHeaderSize+len(m.regions)*regionEntrySize)
 
-	// header: buf[0:5] reserved (zero)
+	// header: buf[0:3] reserved (zero)
+	binary.LittleEndian.PutUint16(buf[3:5], m.defaultID)
 	binary.LittleEndian.PutUint16(buf[5:7], m.homeID)
 	buf[7] = m.wildcard.Flags
 	binary.LittleEndian.PutUint16(buf[8:10], m.nextID)
@@ -365,6 +395,7 @@ func (m *RegionMap) UnmarshalBinary(data []byte) error {
 
 	m.regions = make([]RegionEntry, 0, MaxRegionEntries)
 	m.wildcard = RegionEntry{Name: "*"}
+	m.defaultID = binary.LittleEndian.Uint16(data[3:5])
 	m.homeID = binary.LittleEndian.Uint16(data[5:7])
 	m.wildcard.Flags = data[7]
 	m.nextID = binary.LittleEndian.Uint16(data[8:10])

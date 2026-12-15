@@ -68,9 +68,9 @@ firmware:
 The SNR-weighted receive delay is not implemented (see [TODO.md](TODO.md)).
 
 **Reply scoping** matches firmware: a flooded reply mirrors the request's transport
-scope, falls back to `Config.DefaultReplyScope`, and only goes un-scoped when the
-requester did (`device/router/replypolicy.go`). Anonymous requests are scoped the
-same way.
+scope, falls back to the `region default` region, then `Config.DefaultReplyScope`,
+and only goes un-scoped when the requester did (`device/router/replypolicy.go`).
+Anonymous requests are scoped the same way.
 
 **Paths** keep their own hash size when sent direct, and path returns carry the
 path as received, as firmware's do.

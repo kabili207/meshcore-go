@@ -78,7 +78,10 @@ func (r *Router) ResolveReplyScope(origPkt *codec.Packet) TransportKey {
 		}
 	}
 
-	defaultScope := r.cfg.DefaultReplyScope
+	defaultScope := r.defaultRegionKey()
+	if defaultScope.IsNull() {
+		defaultScope = r.cfg.DefaultReplyScope
+	}
 	if defaultScope.IsNull() {
 		// Fall back to the send scope, so a node configured with only SendScope
 		// keeps its previous behavior.
@@ -107,15 +110,7 @@ func (r *Router) matchScopeKey(pkt *codec.Packet) (TransportKey, bool) {
 	}
 
 	for i := range rm.Count() {
-		region := rm.ByIndex(i)
-
-		var keys []TransportKey
-		if len(region.Name) > 0 && region.Name[0] == '$' {
-			keys = rm.Store().LoadKeysFor(region.ID)
-		} else {
-			keys = []TransportKey{TransportKeyFromRegion(region.Name)}
-		}
-
+		keys := rm.TransportKeysFor(rm.ByIndex(i))
 		for j := range keys {
 			if keys[j].CalcTransportCode(pkt) == pkt.TransportCodes[0] {
 				return keys[j], true
@@ -123,4 +118,21 @@ func (r *Router) matchScopeKey(pkt *codec.Packet) (TransportKey, bool) {
 		}
 	}
 	return TransportKey{}, false
+}
+
+// defaultRegionKey returns the first key of the region map's default region, or
+// a null key when there is none. Firmware derives its default_scope the same way.
+func (r *Router) defaultRegionKey() TransportKey {
+	rm := r.settings().RegionMap
+	if rm == nil {
+		return TransportKey{}
+	}
+	def := rm.DefaultRegion()
+	if def == nil {
+		return TransportKey{}
+	}
+	if keys := rm.TransportKeysFor(def); len(keys) > 0 {
+		return keys[0]
+	}
+	return TransportKey{}
 }
