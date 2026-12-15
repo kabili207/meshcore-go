@@ -36,6 +36,11 @@ func (r *Router) handleTrace(pkt *codec.Packet, src transport.PacketSource) {
 		return
 	}
 
+	// Firmware reads past the payload here; a truncated hash can't be ours.
+	if offset+trace.HashSize > len(trace.PathHashes) {
+		return
+	}
+
 	// Check if we are the next hop
 	hopHash := trace.PathHashes[offset : offset+trace.HashSize]
 	if !r.cfg.SelfID.IsHashMatch(hopHash) {

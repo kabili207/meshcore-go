@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -454,7 +455,7 @@ func delayFactorKey(get func() float64, set func(float64)) cli.ConfigKey {
 		Get: func() string { return cli.Ftoa(float32(get())) },
 		Set: func(v string) error {
 			f, err := strconv.ParseFloat(v, 64)
-			if err != nil || f < 0 || f > 2 {
+			if err != nil || math.IsNaN(f) || f < 0 || f > 2 {
 				return errors.New("must be 0-2")
 			}
 			set(f)

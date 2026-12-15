@@ -1,6 +1,9 @@
 package serial
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"unicode/utf8"
+)
 
 // Advertised node/adv types reported in SELF_INFO and Contact frames. These
 // mirror the firmware ADV_TYPE_* values (and codec.NodeType*).
@@ -353,6 +356,7 @@ func EncodeSendConfirmed(ackCode, roundTripMs uint32) []byte {
 // hop count (0xFF for a direct delivery).
 func EncodeContactMsgRecv(v3 bool, snr int8, senderPrefix []byte, pathLen, txtType uint8, senderTS uint32, text string) []byte {
 	if v3 {
+		text = fitFrame(text, 16)
 		b := make([]byte, 16+len(text))
 		b[0] = RespCodeContactMsgRecvV3
 		b[1] = byte(snr)
@@ -364,6 +368,7 @@ func EncodeContactMsgRecv(v3 bool, snr int8, senderPrefix []byte, pathLen, txtTy
 		copy(b[16:], text)
 		return b
 	}
+	text = fitFrame(text, 13)
 	b := make([]byte, 13+len(text))
 	b[0] = RespCodeContactMsgRecv
 	copy(b[1:7], senderPrefix)
@@ -379,6 +384,7 @@ func EncodeContactMsgRecv(v3 bool, snr int8, senderPrefix []byte, pathLen, txtTy
 // (adds an SNR byte and two reserved bytes); otherwise RESP_CODE_CHANNEL_MSG_RECV.
 func EncodeChannelMsgRecv(v3 bool, snr int8, channelIdx, pathLen, txtType uint8, senderTS uint32, text string) []byte {
 	if v3 {
+		text = fitFrame(text, 11)
 		b := make([]byte, 11+len(text))
 		b[0] = RespCodeChannelMsgRecvV3
 		b[1] = byte(snr)
@@ -390,6 +396,7 @@ func EncodeChannelMsgRecv(v3 bool, snr int8, channelIdx, pathLen, txtType uint8,
 		copy(b[11:], text)
 		return b
 	}
+	text = fitFrame(text, 8)
 	b := make([]byte, 8+len(text))
 	b[0] = RespCodeChannelMsgRecv
 	b[1] = channelIdx
@@ -398,6 +405,20 @@ func EncodeChannelMsgRecv(v3 bool, snr int8, channelIdx, pathLen, txtType uint8,
 	binary.LittleEndian.PutUint32(b[4:8], senderTS)
 	copy(b[8:], text)
 	return b
+}
+
+// fitFrame cuts text so a frame with header bytes before it fits in
+// MaxFrameSize, as firmware does for received messages. Firmware cuts by byte;
+// this backs up to a rune boundary so the app never gets a partial character.
+func fitFrame(text string, header int) string {
+	n := MaxFrameSize - header
+	if len(text) <= n {
+		return text
+	}
+	for n > 0 && !utf8.RuneStart(text[n]) {
+		n--
+	}
+	return text[:n]
 }
 
 // EncodeBattAndStorage builds a RESP_CODE_BATT_AND_STORAGE payload (reply to

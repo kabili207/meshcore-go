@@ -317,3 +317,28 @@ func TestHandleTrace_ExcludesSource(t *testing.T) {
 		t.Errorf("serial should NOT receive echo, got %d", serial.sentCount())
 	}
 }
+
+// A last hash shorter than the flags' hash size used to slice past the end of
+// the payload and panic.
+func TestHandleTrace_TruncatedHash(t *testing.T) {
+	mt := newMockTransport()
+	r := New(Config{SelfID: traceID(0xAA), ForwardPackets: true})
+	r.AddTransport(mt, transport.PacketSourceMQTT)
+
+	for _, tc := range []struct {
+		name    string
+		hashes  []byte
+		pathLen uint8
+	}{
+		{"first hop", []byte{0xAA}, 0},
+		{"later hop", []byte{0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xAA}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkt := makeTracePacket(tc.hashes, 0x03, tc.pathLen, []byte{0x10}, 40)
+			r.HandlePacket(pkt, transport.PacketSourceSerial)
+			if mt.sentCount() != 0 {
+				t.Errorf("forwarded %d packets, want 0", mt.sentCount())
+			}
+		})
+	}
+}

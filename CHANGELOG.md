@@ -50,6 +50,9 @@ contain breaking changes; those are called out explicitly below.
 - **Requests have their own replay counter**, `acl.Client.LastReqTimestamp`, so
   text and request timestamps no longer interfere. The room server now applies
   it too, accepting an equal timestamp as firmware's room server does.
+- **A malformed TRACE packet no longer crashes the node.** A trace whose next
+  hop hash was shorter than its flags' hash size sliced past the end of the
+  payload and panicked, in every role. Such a trace is now dropped.
 
 ### Added
 
@@ -135,6 +138,11 @@ contain breaking changes; those are called out explicitly below.
 
 - `set af nan` and `set dutycycle nan` are refused, as in firmware v1.19. NaN
   passed the range checks and switched off the airtime budget.
+- The repeater's `set txdelay nan` and `set direct.txdelay nan` are refused.
+  NaN passed the range check, and the next relay panicked.
+- The companion cuts received message text to fit a 176-byte frame, as
+  firmware does. A longer message, such as a full-length remote CLI reply,
+  failed to encode, closed the app connection and was lost.
 - The companion's `get tx` prints a negative power as `> -5`, not `> 251`.
 
 ## [0.2.0] - 2026-12-13

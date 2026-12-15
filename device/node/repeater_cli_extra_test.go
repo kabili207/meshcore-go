@@ -270,7 +270,7 @@ func TestRepeater_RelayDelayDefaultsAndCLI(t *testing.T) {
 	if f := n.base.Router.GetTxDelayFactor(); f != 1.25 {
 		t.Errorf("router txdelay = %v, want 1.25", f)
 	}
-	for _, cmd := range []string{"set txdelay 3", "set direct.txdelay -1", "set direct.txdelay nope"} {
+	for _, cmd := range []string{"set txdelay 3", "set direct.txdelay -1", "set direct.txdelay nope", "set txdelay nan", "set direct.txdelay NaN"} {
 		if got := n.ExecuteCLI(cmd); got != "Error: must be 0-2" {
 			t.Errorf("%q = %q, want Error: must be 0-2", cmd, got)
 		}
