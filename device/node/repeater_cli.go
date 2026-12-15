@@ -384,7 +384,9 @@ func (n *RepeaterNode) cliRegion(args []string) string {
 	if n.cfg.OnRegionsChanged != nil {
 		save = func() error { return n.cfg.OnRegionsChanged(rm.MarshalBinary()) }
 	}
-	return rm.HandleCLICommand(args, save)
+	reply := rm.HandleCLICommand(args, save)
+	r.RefreshDefaultScope()
+	return reply
 }
 
 func formatCoord(c *float64) string {

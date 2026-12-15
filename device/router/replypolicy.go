@@ -139,11 +139,24 @@ func (r *Router) matchScopeKey(pkt *codec.Packet) (TransportKey, bool) {
 }
 
 // DefaultRegionScope returns the first key of the region map's default region
-// ("region default"), or a null key when there is none. Firmware derives its
-// default_scope the same way, and also floods its own adverts and room pushes
-// in it.
+// ("region default"), or a null key when there is none. Firmware's
+// default_scope: the reply fallback, and the scope of the node's own floods
+// when no SendScope override is set. It is cached, as firmware caches
+// default_scope, so it is safe to call from any goroutine. See
+// RefreshDefaultScope.
 func (r *Router) DefaultRegionScope() TransportKey {
-	rm := r.settings().RegionMap
+	return r.settings().DefaultScope
+}
+
+// RefreshDefaultScope recomputes the cached DefaultRegionScope from the region
+// map. Call it after changing the map directly; SetRegionMap and the region
+// CLI of the repeater and room server already do.
+func (r *Router) RefreshDefaultScope() {
+	r.updateSettings(func(s *settings) { s.DefaultScope = defaultScopeOf(s.RegionMap) })
+}
+
+// defaultScopeOf returns the first key of rm's default region, or a null key.
+func defaultScopeOf(rm *RegionMap) TransportKey {
 	if rm == nil {
 		return TransportKey{}
 	}

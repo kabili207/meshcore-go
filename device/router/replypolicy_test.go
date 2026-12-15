@@ -156,6 +156,7 @@ func TestResolveReplyScope_DefaultRegionWins(t *testing.T) {
 	r, _ := newScopeTestRouter(t, TransportKeyFromRegion("#fallback"))
 	rm := r.RegionMap()
 	rm.SetDefaultRegion(rm.PutRegion("#home", 0, 2))
+	r.RefreshDefaultScope()
 
 	pkt := codec.NewPacket(codec.PayloadTypeReq, codec.RouteTypeDirect, []byte{0x01})
 	if got := r.ResolveReplyScope(pkt); got != TransportKeyFromRegion("#home") {
@@ -163,6 +164,7 @@ func TestResolveReplyScope_DefaultRegionWins(t *testing.T) {
 	}
 
 	rm.SetDefaultRegion(nil)
+	r.RefreshDefaultScope()
 	if got := r.ResolveReplyScope(pkt); got != TransportKeyFromRegion("#fallback") {
 		t.Error("with no default region, DefaultReplyScope should apply")
 	}

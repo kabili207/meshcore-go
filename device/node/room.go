@@ -288,11 +288,16 @@ func (n *RoomNode) ExecuteCLI(cmd string) string {
 // SetSendScope scopes this node's outbound flood traffic (responses, ACKs, path
 // returns) to a region. Derive the key with router.TransportKeyFromRegion.
 // Adverts and direct sends stay unscoped. Call ClearSendScope to revert.
+//
+// Deprecated: use "region default" (or RegionMap.SetDefaultRegion), as
+// firmware's room server does. It has no send scope override.
 func (n *RoomNode) SetSendScope(key router.TransportKey) {
 	n.base.Router.SetSendScope(key)
 }
 
-// ClearSendScope reverts to unscoped flood sending.
+// ClearSendScope removes the scope set with SetSendScope.
+//
+// Deprecated: see SetSendScope.
 func (n *RoomNode) ClearSendScope() {
 	n.base.Router.ClearSendScope()
 }

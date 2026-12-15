@@ -147,6 +147,37 @@ func TestSendFloodScoped_WithScope(t *testing.T) {
 	}
 }
 
+func TestSendFloodScoped_DefaultRegionUnlessOverridden(t *testing.T) {
+	mt := newMockTransport()
+	rm := NewRegionMap(nil)
+	rm.SetDefaultRegion(rm.PutRegion("#home", 0, 0))
+	r := New(Config{SelfID: selfID(0xAA), RegionMap: rm})
+	r.AddTransport(mt, transport.PacketSourceMQTT)
+
+	send := func() *codec.Packet {
+		r.SendFloodScoped(makeFloodPacket(codec.PayloadTypeTxtMsg, []byte{byte(mt.sentCount())}))
+		return mt.lastSent()
+	}
+	home, us := TransportKeyFromRegion("#home"), TransportKeyFromRegion("#us")
+
+	if sent := send(); sent.TransportCodes[0] != home.CalcTransportCode(sent) {
+		t.Error("with no override, a scoped flood should use the default region")
+	}
+	r.SetSendScope(us)
+	if sent := send(); sent.TransportCodes[0] != us.CalcTransportCode(sent) {
+		t.Error("SendScope should override the default region")
+	}
+	r.ClearSendScope()
+	rm.SetDefaultRegion(nil)
+	if sent := send(); sent.TransportCodes[0] != home.CalcTransportCode(sent) {
+		t.Error("the default scope is cached until RefreshDefaultScope")
+	}
+	r.RefreshDefaultScope()
+	if sent := send(); sent.HasTransportCodes() {
+		t.Error("with neither, a scoped flood should go out un-scoped")
+	}
+}
+
 func TestSendFloodAsRelay_SeedsSelfHop(t *testing.T) {
 	mt := newMockTransport()
 	r := New(Config{SelfID: selfID(0xAA)})

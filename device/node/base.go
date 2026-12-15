@@ -431,13 +431,9 @@ func (b *BaseNode) sendAckPayload(to core.MeshCoreID, payload []byte, delay time
 // SendToContact sends an encrypted packet to a contact by looking up
 // the shared secret and routing info from the contact store. This is used
 // for proactive sends (like the room server's sync loop) that aren't in
-// response to a received event. Without a direct path it floods in the
-// "region default" scope, as firmware's room server pushes do, or in the
-// router's send scope when no default region is set.
+// response to a received event. Without a direct path it floods with
+// Router.SendFloodScoped.
 func (b *BaseNode) SendToContact(to core.MeshCoreID, payloadType uint8, plaintext []byte) error {
-	if scope := b.Router.DefaultRegionScope(); !scope.IsNull() {
-		return b.sendToContact(to, payloadType, plaintext, &scope)
-	}
 	return b.sendToContact(to, payloadType, plaintext, nil)
 }
 

@@ -2,6 +2,7 @@ package room
 
 import (
 	"encoding/hex"
+	"github.com/kabili207/meshcore-go/device/router"
 	"strings"
 	"testing"
 	"time"
@@ -406,5 +407,15 @@ func TestRoomCLI_Radio(t *testing.T) {
 	}
 	if got := h.server.executeCLI("get radio"); got != "869.618,62.5,8,5" {
 		t.Errorf("get radio after bad sets = %q", got)
+	}
+}
+
+func TestRoomCLI_RegionDefaultRefreshesScope(t *testing.T) {
+	h := newTestHarness(t)
+	h.router.SetRegionMap(router.NewRegionMap(nil))
+
+	h.server.executeCLI("region default home")
+	if got := h.router.DefaultRegionScope(); got != router.TransportKeyFromRegion("#home") {
+		t.Error("region default should update the router's default scope")
 	}
 }

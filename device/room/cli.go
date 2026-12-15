@@ -355,7 +355,9 @@ func (s *Server) cliRegion(args []string) string {
 	if s.cfg.OnRegionsChanged != nil {
 		save = func() error { return s.cfg.OnRegionsChanged(rm.MarshalBinary()) }
 	}
-	return rm.HandleCLICommand(args, save)
+	reply := rm.HandleCLICommand(args, save)
+	s.cfg.Router.RefreshDefaultScope()
+	return reply
 }
 
 func (s *Server) cliVer() string {

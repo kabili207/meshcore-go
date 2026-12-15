@@ -160,12 +160,16 @@ type Config struct {
 	// allowPacketForward() where an unmatched TRANSPORT_FLOOD is not relayed.
 	ValidateTransportCode TransportCodeValidator
 
-	// SendScope, when non-null, scopes outbound flood traffic to a region by
-	// attaching transport codes (see SendFloodScoped / SendFloodPathScoped).
-	// Adverts and direct sends are never scoped. Mirrors the firmware's
-	// send_scope. Default: null key (unscoped).
+	// SendScope, when non-null, overrides the scope of outbound flood traffic
+	// (see SendFloodScoped / SendFloodPathScoped). When null, that traffic uses
+	// the region map's default region, or goes un-scoped without one. Mirrors
+	// the companion firmware's send_scope. Default: null key.
 	SendScope TransportKey
 
+	// Deprecated: set the default region instead (RegionMap.SetDefaultRegion,
+	// or "region default" on the CLI), as firmware does. DefaultReplyScope is
+	// still used when no default region is set, and will be removed.
+	//
 	// DefaultReplyScope is the fallback scope for a flooded reply whose request
 	// scope cannot be determined: the request arrived DIRECT (no transport
 	// codes), or its code matched no configured region. Without it such a reply
@@ -210,6 +214,7 @@ type settings struct {
 	MaxAdvertFloodHops   int
 	ForwardPackets       bool
 	RegionMap            *RegionMap
+	DefaultScope         TransportKey // derived from RegionMap, see RefreshDefaultScope
 	AirtimeFactor        float64
 }
 
@@ -293,6 +298,7 @@ func New(cfg Config) *Router {
 		MaxAdvertFloodHops:   cfg.MaxAdvertFloodHops,
 		ForwardPackets:       cfg.ForwardPackets,
 		RegionMap:            cfg.RegionMap,
+		DefaultScope:         defaultScopeOf(cfg.RegionMap),
 		AirtimeFactor:        max(cfg.AirtimeFactor, 0),
 	})
 	return r
@@ -526,7 +532,10 @@ func (r *Router) SetForwardPackets(enabled bool) {
 // SetRegionMap sets (or clears, with nil) the region policy used for flood
 // forwarding. See Config.RegionMap for the concurrency contract.
 func (r *Router) SetRegionMap(rm *RegionMap) {
-	r.updateSettings(func(s *settings) { s.RegionMap = rm })
+	r.updateSettings(func(s *settings) {
+		s.RegionMap = rm
+		s.DefaultScope = defaultScopeOf(rm)
+	})
 }
 
 // RegionMap returns the configured region policy, or nil.
@@ -982,27 +991,28 @@ func (r *Router) SendTrace(pkt *codec.Packet) {
 	r.enqueue(pkt, PriorityTrace, 0, 0, true)
 }
 
-// SetSendScope sets the region send scope used by SendFloodScoped and
+// SetSendScope sets the scope override used by SendFloodScoped and
 // SendFloodPathScoped. Pass a key from TransportKeyFromRegion. A null key
-// disables scoping (equivalent to ClearSendScope).
+// removes the override (equivalent to ClearSendScope), so those sends fall back
+// to the default region.
 func (r *Router) SetSendScope(key TransportKey) {
 	r.mu.Lock()
 	r.cfg.SendScope = key
 	r.mu.Unlock()
 }
 
-// ClearSendScope disables region scoping for outbound flood traffic.
+// ClearSendScope removes the send scope override.
 func (r *Router) ClearSendScope() { r.SetSendScope(TransportKey{}) }
 
-// SendScope returns the current region send scope (null key if unscoped).
+// SendScope returns the send scope override (null key if none).
 func (r *Router) SendScope() TransportKey {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.cfg.SendScope
 }
 
-// SendFloodScoped sends a flood packet scoped to the configured send scope.
-// When no scope is set (SendScope is null) it is identical to SendFlood.
+// SendFloodScoped sends a flood packet scoped to the SendScope override, or to
+// the default region without one. With neither it is identical to SendFlood.
 // Otherwise the packet is sent as a TRANSPORT_FLOOD carrying transport codes,
 // restricting propagation to repeaters that recognize the region.
 //
@@ -1056,7 +1066,16 @@ func (r *Router) SendFloodPathWithKeyDelayed(pkt *codec.Packet, key [16]byte, de
 // the scope's code for this packet and transport_codes[1] is 0 (matching the
 // firmware, which reserves [1] as the reply-region hint, currently unused).
 func (r *Router) sendScopedFlood(pkt *codec.Packet, priority uint8, delay time.Duration) {
-	r.sendFloodWithScope(pkt, r.SendScope(), priority, delay)
+	r.sendFloodWithScope(pkt, r.floodScope(), priority, delay)
+}
+
+// floodScope is the scope of this node's own scoped floods: the SendScope
+// override, else the default region.
+func (r *Router) floodScope() TransportKey {
+	if s := r.SendScope(); !s.IsNull() {
+		return s
+	}
+	return r.settings().DefaultScope
 }
 
 // sendFloodWithScope is sendScopedFlood with the scope supplied by the caller,
@@ -1105,7 +1124,7 @@ func (r *Router) sendFloodWithScope(pkt *codec.Packet, scope TransportKey, prior
 // pass through this node, so presenting it as a one-hop relay reflects reality
 // better than a zero-hop origin (which implies an endpoint device authored it).
 func (r *Router) SendFloodAsRelay(pkt *codec.Packet) {
-	r.sendFloodAsRelay(pkt, r.SendScope())
+	r.sendFloodAsRelay(pkt, r.floodScope())
 }
 
 // SendFloodAsRelayWithKey is SendFloodAsRelay scoped to key instead of the

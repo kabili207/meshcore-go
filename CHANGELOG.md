@@ -107,15 +107,29 @@ contain breaking changes; those are called out explicitly below.
 - **A repeater request only uses up its timestamp when it gets a reply.** A
   refused or unknown request no longer advances the client's replay counter or
   activity time, matching firmware.
-- **The `region default` scope also covers a node's own floods.** Repeater and
-  room server flood adverts go out in it, and `BaseNode.SendToContact` (room
-  post pushes) floods in it when there's no direct path, ahead of the router's
-  send scope. `advert.SchedulerConfig.FloodScope` and
-  `Router.DefaultRegionScope` expose this.
+- **The `region default` scope also covers a node's own floods**, as
+  firmware's `default_scope` does. Repeater and room server flood adverts go
+  out in it. `Router.SendFloodScoped` and `SendFloodAsRelay`, and so ACKs,
+  room post pushes and other originated floods, use it when no `SendScope` is
+  set. `SendScope` is now an override, like the companion firmware's
+  `send_scope`, rather than the only source of scope.
+  `advert.SchedulerConfig.FloodScope` and `Router.DefaultRegionScope` expose
+  the default scope. The router caches it, as firmware does, so code that
+  edits a `RegionMap` directly calls `Router.RefreshDefaultScope` afterwards.
+  The region CLI and `SetRegionMap` already do.
 - **An un-scoped request through a wildcard that denies flood** now gets its
   reply in the default scope rather than un-scoped, as in firmware.
 - **Version strings report firmware v1.19.0** (`cli.FirmwareVersion`,
   build date 3 Dec 2026). The version code stays 14.
+
+### Deprecated
+
+- **`router.Config.DefaultReplyScope`.** It stood in for firmware's
+  `default_scope` before `region default` was ported. Set a default region
+  instead. It still applies when no default region is set, and will be
+  removed, along with the `SendScope` fallback for replies.
+- **`RoomNode.SetSendScope` and `ClearSendScope`.** Firmware's room server has
+  no send scope override; use `region default`. They still work until removed.
 
 ### Fixed
 
