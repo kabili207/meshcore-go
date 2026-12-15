@@ -29,7 +29,8 @@ type RequestReceived struct {
 
 	// RequestType identifies the type of request. See codec.ReqType* constants:
 	// ReqTypeLogin, ReqTypeGetStats, ReqTypeKeepalive, ReqTypeGetTelemetry,
-	// ReqTypeGetMinMaxAvg, ReqTypeGetAccessList, ReqTypeGetNeighbors, ReqTypeGetOwnerInfo.
+	// ReqTypeGetMinMaxAvg, ReqTypeGetAccessList, ReqTypeGetNeighbors, ReqTypeGetOwnerInfo,
+	// ReqTypeSubscribe, ReqTypeUnsubscribe.
 	RequestType uint8
 
 	// RequestData is the request-specific data following the type byte.
@@ -39,6 +40,10 @@ type RequestReceived struct {
 	// Tag is the request's timestamp field, reflected in responses so the
 	// sender can match responses to requests.
 	Tag uint32
+
+	// RegionID is the router region map ID of the region the request was
+	// flooded in (see router.Router.RequestRegion), or 0 when there is none.
+	RegionID uint16
 }
 
 // ResponseReceived fires after an addressed RESPONSE packet is successfully

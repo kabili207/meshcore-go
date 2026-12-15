@@ -275,12 +275,18 @@ func (b *BaseNode) handleReq(pkt *codec.Packet, src transport.PacketSource) {
 
 	reply := b.buildReplyContext(pkt, ct, secret)
 
+	var regionID uint16
+	if region := b.Router.RequestRegion(pkt); region != nil {
+		regionID = region.ID
+	}
+
 	b.emitEvent(&event.RequestReceived{
 		Event:       b.baseEvent(pkt, src, ct.ID),
 		Reply:       reply,
 		RequestType: content.RequestType,
 		RequestData: content.RequestData,
 		Tag:         content.Timestamp,
+		RegionID:    regionID,
 	})
 }
 

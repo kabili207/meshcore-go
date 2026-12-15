@@ -54,7 +54,8 @@ type RepeaterConfig struct {
 	ACLPersistence acl.Persistence
 
 	// Telemetry, if set, answers GET_TELEMETRY requests by populating a CayenneLPP
-	// encoder. Without it, telemetry requests are ignored.
+	// encoder, and is read every minute for clients subscribed with
+	// REQ_TYPE_SUBSCRIBE. Without it, telemetry requests are ignored.
 	Telemetry telemetry.Provider
 
 	// Version overrides the entire "ver" CLI reply verbatim. Leave it empty to
@@ -126,6 +127,7 @@ type RepeaterNode struct {
 	anonLimiter     *rateLimiter
 	cli             *cli.Dispatcher
 	cliEcho         cli.EchoGuard
+	subs            map[core.MeshCoreID]*telemSub // guarded by the router's receive lock
 	appData         *codec.AdvertAppData
 	cfg             RepeaterConfig
 	startTime       time.Time
@@ -226,6 +228,7 @@ func NewRepeater(cfg RepeaterConfig) (*RepeaterNode, error) {
 		discoverLimiter: newRateLimiter(4, 120),
 		// Firmware anon_limiter: max 4 regions/owner/clock replies every 3 minutes.
 		anonLimiter: newRateLimiter(4, 180),
+		subs:        make(map[core.MeshCoreID]*telemSub),
 		appData:     appData,
 		cfg:         cfg,
 		startTime:   time.Now(),
@@ -241,7 +244,8 @@ func NewRepeater(cfg RepeaterConfig) (*RepeaterNode, error) {
 }
 
 // Run starts all components and blocks until ctx is cancelled.
-// Starts: transports, router (with forwarding), advert scheduler.
+// Starts: transports, router (with forwarding), advert scheduler, and the
+// telemetry push loop when a Telemetry provider is set.
 func (n *RepeaterNode) Run(ctx context.Context) error {
 	if err := n.base.StartTransports(ctx); err != nil {
 		return err
@@ -251,6 +255,10 @@ func (n *RepeaterNode) Run(ctx context.Context) error {
 
 	n.advertSched.SendAfter(false, advert.BootAdvertDelay)
 	n.advertSched.Start(ctx)
+
+	if n.cfg.Telemetry != nil {
+		go n.telemetryLoop(ctx)
+	}
 
 	return nil
 }

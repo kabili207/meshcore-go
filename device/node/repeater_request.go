@@ -61,6 +61,10 @@ func (n *RepeaterNode) handleRequest(evt *event.RequestReceived) {
 	case codec.ReqTypeGetTelemetry:
 		// Any authenticated client may read telemetry; guests get base only.
 		n.sendTelemetry(evt.Reply, evt.From, evt.Tag, evt.RequestData, client)
+	case codec.ReqTypeSubscribe:
+		n.handleSubscribe(evt, client)
+	case codec.ReqTypeUnsubscribe:
+		n.handleUnsubscribe(evt, client)
 	default:
 		n.log.Debug("unhandled repeater request", "type", evt.RequestType, "peer", evt.From.String())
 	}

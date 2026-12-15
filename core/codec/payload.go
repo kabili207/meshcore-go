@@ -84,6 +84,8 @@ const (
 	ReqTypeGetAccessList = 0x05
 	ReqTypeGetNeighbors  = 0x06
 	ReqTypeGetOwnerInfo  = 0x07
+	ReqTypeSubscribe     = 0x08
+	ReqTypeUnsubscribe   = 0x09
 
 	// Anonymous request types (inner type byte in decrypted ANON_REQ content)
 	AnonReqTypeRegions = 0x01
@@ -419,6 +421,10 @@ func RequestTypeName(t uint8) string {
 		return "get_neighbors"
 	case ReqTypeGetOwnerInfo:
 		return "get_owner_info"
+	case ReqTypeSubscribe:
+		return "subscribe"
+	case ReqTypeUnsubscribe:
+		return "unsubscribe"
 	default:
 		return fmt.Sprintf("unknown(%d)", t)
 	}

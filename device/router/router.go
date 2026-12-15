@@ -563,6 +563,15 @@ func (r *Router) AddTransport(t transport.Transport, source transport.PacketSour
 	})
 }
 
+// WithReceiveLock runs fn while holding the lock that serializes received
+// packets, so periodic work can touch state the packet handlers own. fn must not
+// deliver a packet back into this router synchronously.
+func (r *Router) WithReceiveLock(fn func()) {
+	r.recvMu.Lock()
+	defer r.recvMu.Unlock()
+	fn()
+}
+
 // Counters returns a pointer to the router's packet counters.
 func (r *Router) Counters() *RouterCounters { return &r.counters }
 

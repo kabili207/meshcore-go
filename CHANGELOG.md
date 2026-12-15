@@ -57,6 +57,19 @@ contain breaking changes; those are called out explicitly below.
   the `/regions2` header bytes that firmware uses, where Go wrote zeros
   before, so existing files load with no default.
   `RegionMap.TransportKeysFor` returns a region's keys.
+- **Repeater telemetry subscriptions** (firmware v1.19). A read-only or admin
+  client can send `REQ_TYPE_SUBSCRIBE` (0x08) with a push tag, a lifetime
+  (capped at an hour) and a CayenneLPP list of minimum deltas. Each minute the
+  repeater reads its `Telemetry` provider and pushes the reading to every
+  subscriber with a watched value that moved further than its delta. The push
+  goes direct when a path is known, otherwise flooded in the region the
+  subscribe arrived in, or the `region default` region. `REQ_TYPE_UNSUBSCRIBE`
+  (0x09) ends it, as does a new ACL entry for the client. Without a
+  `Telemetry` provider both requests are ignored, like `GET_TELEMETRY`.
+- `codec.ReqTypeSubscribe` and `ReqTypeUnsubscribe`, `telemetry.Changed` (the
+  min-delta check), `event.RequestReceived.RegionID`, `Router.RequestRegion`,
+  and `Router.WithReceiveLock`, which the push loop runs under so it doesn't
+  race the packet handlers.
 
 ### Changed
 

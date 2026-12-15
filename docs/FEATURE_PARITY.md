@@ -146,7 +146,8 @@ dedup, TRACE forwarding, tiered flood caps.
 
 **Control plane:** admin login + ACL, the shared `device/cli` surface (admin-gated
 `TXT_TYPE_CLI`), `GET_STATUS` / `GET_ACCESS_LIST` / `GET_NEIGHBOURS` / `GET_TELEMETRY`
-as REQ types, owner-info / regions / clock as direct-routed ANON_REQ types
+as REQ types, `SUBSCRIBE` / `UNSUBSCRIBE` with telemetry pushed when it moves past
+the subscriber's min deltas (`repeater_subscribe.go`), owner-info / regions / clock as direct-routed ANON_REQ types
 (`repeater_anon.go`), a dedicated neighbor table with per-neighbor SNR and heard
 timestamps, node discovery (`repeater_discover.go`), and rate limiting
 (`ratelimit.go`, mirroring firmware's `RateLimiter`: 4-per-2min for discovery,

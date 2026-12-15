@@ -433,6 +433,11 @@ func (b *BaseNode) sendAckPayload(to core.MeshCoreID, payload []byte, delay time
 // for proactive sends (like the room server's sync loop) that aren't in
 // response to a received event.
 func (b *BaseNode) SendToContact(to core.MeshCoreID, payloadType uint8, plaintext []byte) error {
+	return b.sendToContact(to, payloadType, plaintext, nil)
+}
+
+// sendToContact is SendToContact, flooding in scope when it is non-nil.
+func (b *BaseNode) sendToContact(to core.MeshCoreID, payloadType uint8, plaintext []byte, scope *router.TransportKey) error {
 	secret, err := b.contacts.GetSharedSecret(to)
 	if err != nil {
 		return fmt.Errorf("get shared secret for %s: %w", to, err)
@@ -448,9 +453,12 @@ func (b *BaseNode) SendToContact(to core.MeshCoreID, payloadType uint8, plaintex
 	pkt := codec.NewPacket(payloadType, codec.RouteTypeFlood, payload)
 
 	ct := b.contacts.GetByPubKey(to)
-	if ct != nil && ct.HasDirectPath() {
+	switch {
+	case ct != nil && ct.HasDirectPath():
 		b.Router.SendDirectPath(pkt, ct.OutPathLen, ct.OutPath, 0)
-	} else {
+	case scope != nil:
+		b.Router.SendFloodWithKey(pkt, *scope)
+	default:
 		b.Router.SendFloodScoped(pkt)
 	}
 	return nil

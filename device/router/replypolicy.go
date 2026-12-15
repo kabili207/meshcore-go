@@ -98,6 +98,21 @@ func (r *Router) ResolveReplyScope(origPkt *codec.Packet) TransportKey {
 	}
 }
 
+// RequestRegion returns the region a scoped flood arrived in, as firmware's
+// recv_pkt_region, or nil when it was un-scoped, direct, matched no region that
+// allows flood, or matched only the wildcard.
+func (r *Router) RequestRegion(pkt *codec.Packet) *RegionEntry {
+	rm := r.settings().RegionMap
+	if rm == nil || pkt.RouteType() != codec.RouteTypeTransportFlood {
+		return nil
+	}
+	region := rm.FindMatch(pkt, RegionDenyFlood)
+	if region == nil || region.ID == 0 {
+		return nil
+	}
+	return region
+}
+
 // matchScopeKey returns the transport key of the first region whose code
 // matches the packet's transport_codes[0]. Unlike FindMatch, which answers
 // "may this be forwarded", this answers "which key was it sent with", so it
