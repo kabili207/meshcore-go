@@ -167,3 +167,17 @@ func TestResolveReplyScope_DefaultRegionWins(t *testing.T) {
 		t.Error("with no default region, DefaultReplyScope should apply")
 	}
 }
+
+func TestResolveReplyScope_UnscopedWhenWildcardDeniesUsesDefault(t *testing.T) {
+	fallback := TransportKeyFromRegion("#fallback")
+	r, _ := newScopeTestRouter(t, fallback)
+	r.RegionMap().Wildcard().Flags = RegionDenyFlood
+
+	flood := codec.NewPacket(codec.PayloadTypeReq, codec.RouteTypeFlood, []byte{0x01})
+	codeZero := codec.NewPacket(codec.PayloadTypeReq, codec.RouteTypeTransportFlood, []byte{0x01})
+	for _, pkt := range []*codec.Packet{flood, codeZero} {
+		if got := r.ResolveReplyScope(pkt); got != fallback {
+			t.Errorf("route %d: an unscoped request through a deny-flood wildcard should get the default scope", pkt.RouteType())
+		}
+	}
+}

@@ -476,10 +476,10 @@ func (r *Router) GetMaxFloodHops() int {
 	return r.settings().MaxFloodHops
 }
 
-// SetMaxFloodHops updates the maximum flood hop count. A value <= 0 restores the
-// default.
+// SetMaxFloodHops updates the maximum flood hop count. A negative value restores
+// the default, and 0 forwards none, as in firmware.
 func (r *Router) SetMaxFloodHops(n int) {
-	if n <= 0 {
+	if n < 0 {
 		n = DefaultMaxFloodHops
 	}
 	r.updateSettings(func(s *settings) { s.MaxFloodHops = n })
@@ -490,10 +490,10 @@ func (r *Router) GetMaxUnscopedFloodHops() int {
 	return r.settings().MaxUnscopedFloodHops
 }
 
-// SetMaxUnscopedFloodHops updates the unscoped flood hop limit. A value <= 0
-// restores the default.
+// SetMaxUnscopedFloodHops updates the unscoped flood hop limit. A negative value
+// restores the default, and 0 forwards none, as in firmware.
 func (r *Router) SetMaxUnscopedFloodHops(n int) {
-	if n <= 0 {
+	if n < 0 {
 		n = DefaultMaxUnscopedFloodHops
 	}
 	r.updateSettings(func(s *settings) { s.MaxUnscopedFloodHops = n })
@@ -504,10 +504,10 @@ func (r *Router) GetMaxAdvertFloodHops() int {
 	return r.settings().MaxAdvertFloodHops
 }
 
-// SetMaxAdvertFloodHops updates the flooded ADVERT hop limit. A value <= 0
-// restores the default.
+// SetMaxAdvertFloodHops updates the flooded ADVERT hop limit. A negative value
+// restores the default, and 0 forwards none, as in firmware.
 func (r *Router) SetMaxAdvertFloodHops(n int) {
-	if n <= 0 {
+	if n < 0 {
 		n = DefaultMaxAdvertFloodHops
 	}
 	r.updateSettings(func(s *settings) { s.MaxAdvertFloodHops = n })

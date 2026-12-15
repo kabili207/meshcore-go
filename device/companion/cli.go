@@ -117,7 +117,7 @@ func (s *Server) cliCommand(command string) (string, bool) {
 	case command == "get tx" || strings.HasPrefix(command, "get tx "):
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-		return fmt.Sprintf("> %d", s.txPower), true
+		return fmt.Sprintf("> %d", int8(s.txPower)), true // stored as the wire byte
 	}
 	return "", false
 }

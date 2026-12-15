@@ -333,6 +333,23 @@ func TestHandlePacket_FloodUnscopedCap(t *testing.T) {
 	}
 }
 
+func TestHandlePacket_FloodUnscopedCapZero(t *testing.T) {
+	mt := newMockTransport()
+	r := New(Config{SelfID: selfID(0xAA), ForwardPackets: true})
+	r.AddTransport(mt, transport.PacketSourceMQTT)
+	r.SetMaxUnscopedFloodHops(0)
+
+	r.HandlePacket(makeFloodPacket(codec.PayloadTypeTxtMsg, []byte{0x01}), transport.PacketSourceSerial)
+	if mt.sentCount() != 0 {
+		t.Errorf("with flood.max.unscoped 0 an unscoped flood was forwarded (%d sends)", mt.sentCount())
+	}
+
+	r.SetMaxUnscopedFloodHops(-1)
+	if got := r.GetMaxUnscopedFloodHops(); got != DefaultMaxUnscopedFloodHops {
+		t.Errorf("negative limit = %d, want the default %d", got, DefaultMaxUnscopedFloodHops)
+	}
+}
+
 func TestHandlePacket_FloodDoNotRetransmit(t *testing.T) {
 	mt := newMockTransport()
 	r := New(Config{

@@ -180,6 +180,26 @@ func TestMemoryClientStore_AddClient_EvictsOldest(t *testing.T) {
 	}
 }
 
+func TestMemoryClientStore_AddClient_EvictsGuestFirst(t *testing.T) {
+	s := NewMemoryClientStore(2)
+
+	member := makeClientID(0x01)
+	guest := makeClientID(0x02)
+
+	s.AddClient(makeClient(member, "Member", codec.PermACLReadWrite, 100)) // oldest
+	s.AddClient(makeClient(guest, "Guest", codec.PermACLGuest, 200))
+
+	if _, err := s.AddClient(makeClient(makeClientID(0x03), "New", codec.PermACLReadWrite, 300)); err != nil {
+		t.Fatalf("AddClient failed: %v", err)
+	}
+	if s.GetClient(guest) != nil {
+		t.Error("the guest should be evicted ahead of an older member")
+	}
+	if s.GetClient(member) == nil {
+		t.Error("the member should be kept while a guest can be evicted")
+	}
+}
+
 func TestMemoryClientStore_AddClient_NeverEvictAdmin(t *testing.T) {
 	s := NewMemoryClientStore(2)
 

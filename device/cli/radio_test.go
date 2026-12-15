@@ -43,4 +43,12 @@ func TestAirtimeKeys(t *testing.T) {
 	if err := af.Set("2"); err != nil || dc.Get() != "33.3%" {
 		t.Errorf("af 2: err %v, dutycycle %q, want 33.3%%", err, dc.Get())
 	}
+	for _, v := range []string{"nan", "NaN", "inf"} {
+		if af.Set(v) == nil || dc.Set(v) == nil {
+			t.Errorf("%s accepted", v)
+		}
+	}
+	if factor != 2 {
+		t.Errorf("af = %v after refused values, want 2", factor)
+	}
 }

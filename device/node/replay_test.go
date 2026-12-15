@@ -152,6 +152,21 @@ func TestRepeaterRequest_Replay(t *testing.T) {
 	}
 }
 
+func TestRepeaterRequest_RefusedDoesNotAdvance(t *testing.T) {
+	n, ct := newTestRepeater(t, "adminpw", "guestpw")
+	guest, _ := crypto.GenerateKeyPair()
+	n.base.processPacket(buildRepeaterLogin(t, n, guest, 100, "guestpw"), transport.PacketSourceMQTT)
+	base := countResponses(ct)
+
+	// Firmware only advances last_req_timestamp when a request gets a reply, so
+	// a refused access-list request leaves its tag usable.
+	n.base.processPacket(buildRepeaterReq(t, n, guest, 500, codec.ReqTypeGetAccessList, nil), transport.PacketSourceMQTT)
+	n.base.processPacket(buildRepeaterReq(t, n, guest, 500, codec.ReqTypeGetStats, nil), transport.PacketSourceMQTT)
+	if got := countResponses(ct) - base; got != 1 {
+		t.Errorf("sent %d responses, want 1: the refused request used up its tag", got)
+	}
+}
+
 func TestRepeaterRequest_ReloginKeepsReplayState(t *testing.T) {
 	n, ct := newTestRepeater(t, "adminpw", "guestpw")
 	client, _ := crypto.GenerateKeyPair()

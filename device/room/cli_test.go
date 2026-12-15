@@ -233,6 +233,22 @@ func TestRoomCLI_Password(t *testing.T) {
 	}
 }
 
+func TestRoomCLI_PasswordsMustDiffer(t *testing.T) {
+	h := newTestHarness(t)
+	h.server.cfg.AdminPassword = "admin"
+	h.server.cfg.GuestPassword = "guest"
+
+	if got := h.server.executeCLI("password guest"); !strings.HasPrefix(got, "Error:") {
+		t.Errorf("password equal to guest = %q, want an error", got)
+	}
+	if got := h.server.executeCLI("set guest.password admin"); !strings.HasPrefix(got, "Error:") {
+		t.Errorf("guest.password equal to admin = %q, want an error", got)
+	}
+	if h.server.cfg.AdminPassword != "admin" || h.server.cfg.GuestPassword != "guest" {
+		t.Error("a refused change should leave both passwords alone")
+	}
+}
+
 func TestRoomCLI_GetACL(t *testing.T) {
 	h := newTestHarness(t)
 	if got := h.server.executeCLI("get acl"); got != "(no clients)" {

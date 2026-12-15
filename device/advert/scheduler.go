@@ -40,6 +40,10 @@ type SchedulerConfig struct {
 	// Default: 12 (= 12 hours).
 	FloodAdvertInterval uint8
 
+	// FloodScope, if set, gives the scope flood adverts are sent in, read at
+	// each send. A null key, or a nil FloodScope, sends them un-scoped.
+	FloodScope func() router.TransportKey
+
 	// Logger for scheduler events. Falls back to slog.Default() if nil.
 	Logger *slog.Logger
 }
@@ -153,7 +157,7 @@ func (s *Scheduler) SendAfter(flood bool, delay time.Duration) {
 	defer s.mu.Unlock()
 
 	if flood {
-		s.router.SendFloodWithKeyDelayed(pkt, [16]byte{}, delay)
+		s.router.SendFloodWithKeyDelayed(pkt, s.floodScope(), delay)
 		s.log.Debug("sent immediate flood advert", "delay", delay)
 		s.resetFloodTimerLocked()
 		s.resetLocalTimerLocked()
@@ -162,6 +166,14 @@ func (s *Scheduler) SendAfter(flood bool, delay time.Duration) {
 		s.log.Debug("sent immediate local advert", "delay", delay)
 		s.resetLocalTimerLocked()
 	}
+}
+
+// floodScope returns the key flood adverts are sent with.
+func (s *Scheduler) floodScope() router.TransportKey {
+	if s.cfg.FloodScope == nil {
+		return router.TransportKey{}
+	}
+	return s.cfg.FloodScope()
 }
 
 // LocalInterval returns the current local (zero-hop) advert interval in firmware
@@ -214,7 +226,7 @@ func (s *Scheduler) checkTimers() {
 
 		pkt := s.build()
 		if pkt != nil {
-			s.router.SendFlood(pkt)
+			s.router.SendFloodWithKey(pkt, s.floodScope())
 			s.log.Debug("sent scheduled flood advert")
 		}
 

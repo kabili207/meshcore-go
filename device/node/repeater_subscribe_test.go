@@ -217,3 +217,21 @@ func TestRepeaterSubscribe_EndsWithACLEntry(t *testing.T) {
 		t.Error("a new ACL entry should start unsubscribed")
 	}
 }
+
+func TestDefaultRegion_ScopesOwnFloods(t *testing.T) {
+	n, ct, client, _ := newSubRepeater(t)
+	home := router.TransportKeyFromRegion("#home")
+
+	n.AdvertScheduler().SendNow(true)
+	assertScope(t, lastSent(ct, codec.PayloadTypeAdvert), home)
+
+	// SendToContact (room pushes) floods in the default region without a path.
+	if err := n.base.SendToContact(clientID(client), codec.PayloadTypeTxtMsg, []byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	assertScope(t, lastSent(ct, codec.PayloadTypeTxtMsg), home)
+
+	n.ExecuteCLI("region default <null>")
+	n.AdvertScheduler().SendNow(true)
+	assertScope(t, lastSent(ct, codec.PayloadTypeAdvert), router.TransportKey{})
+}

@@ -6,9 +6,9 @@ purpose. Gaps are tracked in one place, [TODO.md](TODO.md).
 
 ## Version baseline
 
-- **Go (this repo):** reports `FIRMWARE_VER_CODE 14` and `v1.18.0`.
-- **Firmware compared:** `companion-v1.18.0` (`81dbae59`) in
-  `~/Projects/PlatformIO/MeshCore`. See `UPGRADE_1.17.md` and `UPGRADE_1.18.md`
+- **Go (this repo):** reports `FIRMWARE_VER_CODE 14` and `v1.19.0`.
+- **Firmware compared:** `companion-v1.19.0` (`a2921870`) in
+  `~/Projects/PlatformIO/MeshCore`. See `UPGRADE_1.17.md`, `UPGRADE_1.18.md` and `UPGRADE_1.19.md`
   for each release's delta and what it required.
 
 Reviewed against the code on 2026-10-22. Claims here have a history of drifting
@@ -223,10 +223,6 @@ where it was decided.
   answers `get` with the bare value, `set` with `OK`, and errors as `Error: ...`.
   Firmware answers `> value` and words errors per command. The companion CLI uses
   firmware's exact strings, since apps parse them.
-- **Transport code 0** is treated as fully unscoped: the wildcard's deny flag and
-  the unscoped hop cap apply. Firmware applies neither. See
-  [UPGRADE_1.18.md](UPGRADE_1.18.md), item 4, and `isUnscoped` in
-  `device/router/transport.go`.
 - **Anonymous contacts** keep their learned path when a real advert replaces them,
   and are left alone when the advert isn't auto-added. Firmware drops both. Our
   repeaters and room servers route replies to logged-in clients through these
@@ -243,7 +239,7 @@ where it was decided.
 ## Bottom line
 
 - Wire protocol, crypto, codec, routing and timing of relays and replies: at
-  parity with v1.18.0.
+  parity with v1.19.0.
 - Companion: both halves are real. The mesh engine is a solid DM/channel client, and
   the frame-protocol server lets a phone app drive a Go node over TCP. The remaining
   frame-protocol gaps are in [TODO.md](TODO.md).

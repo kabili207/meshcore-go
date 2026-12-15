@@ -62,7 +62,7 @@ func TestRunCLICommand(t *testing.T) {
 			t.Errorf("%q = %q, want %q", tc.cmd, got, tc.want)
 		}
 	}
-	if got := runCLI(t, s, "ver"); got != "v1.18.0 (Build: 15 Oct 2026)" {
+	if got := runCLI(t, s, "ver"); got != "v1.19.0 (Build: 3 Dec 2026)" {
 		t.Errorf("ver = %q", got)
 	}
 }
@@ -185,5 +185,13 @@ func TestRemoteCLIUsesSendCLIReply(t *testing.T) {
 	handler(&event.TextMessageReceived{Event: event.Event{From: from}, TxtType: serial.TxtTypeCLICommand, Message: "get name", Timestamp: 4242})
 	if calls != 1 || gotTo != from || gotText != "> meshy" || gotTS != 4242 {
 		t.Errorf("SendCLIReply calls=%d to=%x text=%q ts=%d", calls, gotTo[:2], gotText, gotTS)
+	}
+}
+
+func TestRunCLICommand_NegativeTx(t *testing.T) {
+	s, _ := newTestServer()
+	s.txPower = uint8(0xFB) // -5 dBm, as CMD_SET_RADIO_TX_POWER stores it
+	if got := runCLI(t, s, "get tx"); got != "> -5" {
+		t.Errorf("get tx = %q, want > -5 (firmware v1.19 prints it signed)", got)
 	}
 }

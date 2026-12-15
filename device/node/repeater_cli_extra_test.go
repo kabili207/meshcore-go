@@ -119,6 +119,16 @@ func TestRepeaterCLI_FloodCaps(t *testing.T) {
 	if got := n.cli.Execute("set flood.max.advert nope"); got != "Error: expected a non-negative number" {
 		t.Errorf("bad value = %q", got)
 	}
+
+	// 0 is a real limit, as in firmware: flood.max.unscoped 0 runs region-only.
+	if got := n.cli.Execute("set flood.max.unscoped 0"); got != "OK" || r.GetMaxUnscopedFloodHops() != 0 {
+		t.Errorf("set flood.max.unscoped 0 = %q, limit %d, want OK and 0", got, r.GetMaxUnscopedFloodHops())
+	}
+	for _, key := range []string{"flood.max", "flood.max.advert", "flood.max.unscoped"} {
+		if got := n.cli.Execute("set " + key + " 65"); got != "Error: max 64" {
+			t.Errorf("set %s 65 = %q, want Error: max 64", key, got)
+		}
+	}
 }
 
 func TestRepeaterCLI_AdvertIntervals(t *testing.T) {

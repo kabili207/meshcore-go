@@ -34,12 +34,12 @@ Ordered by priority.
 > |---|---|
 > | 1. Repeater CLI and request replay checks | `7e25fe0` |
 > | 1. Text validation, reply echo guard, split request timestamp | `7e25fe0` |
->
-> `7e25fe0` does not set bit 8 in `ErrEvents`, which nothing fills in yet.
 > | 2. Read-only password and shared-login eviction | `c37f9cf` |
 > | 3. Repeater telemetry subscribe and push | `aed8830` |
 > | 4. Companion `tz.offset` as a float | `26b6093` |
 > | 5. Code 0 comments now match firmware | `f62ff16` |
+>
+> `7e25fe0` does not set bit 8 in `ErrEvents`, which nothing fills in yet.
 
 ### 1. Reflected CLI replies and missing replay checks (critical)
 
@@ -53,7 +53,9 @@ node. The MAC covers only the ciphertext. An eavesdropper can therefore:
 - relabel any other encrypted packet between admin and node (REQ, RESPONSE) as
   TXT_MSG. Byte 4 of the plaintext is read as the text type, so a request type of
   4 to 7 or 12 to 15 parses as type 1 or 3 CLI, and the remaining bytes run as a
-  command.
+  command. Types 0 to 3 parse as plain text, which the firmware repeater also
+  runs as a command from an admin. Our repeater ignores plain text, so only the
+  first two ranges apply to us.
 
 **The fix** (`e4f89eb9`), on the repeater, room server and sensor:
 
@@ -111,7 +113,9 @@ as TXT_MSG must all be dropped.
 ### 2. Read-only password and shared-login eviction
 
 `ro.password` grants the read-only role at login on repeaters and sensors
-(`50b7dd73`, `0b1713f8`). Room servers don't have it.
+(`50b7dd73`, `0b1713f8`). Room servers don't use it at login, but the password
+rules below and the eviction order live in shared code (`CommonCLI`,
+`ClientACL`), so they apply to room servers too.
 
 - Guest and read-only logins are "shared logins": flagged `shared_login` in RAM,
   never saved, and they don't change the role of a saved entry. There is no new
@@ -121,7 +125,7 @@ as TXT_MSG must all be dropped.
   (permissions 0 or a shared login), then, for a non-shared login only, the
   oldest non-admin. A shared login never evicts a saved entry. If nothing can be
   evicted it returns NULL and the login fails (`d6045b57`).
-- The admin, guest and read-only passwords must all differ. `set password`,
+- The admin, guest and read-only passwords must all differ. `password <new>`,
   `set guest.password` and `set ro.password` reply with an error naming the clash.
   `set ro.password` with no value clears it.
 - Sensors now honor `guest.password` (blank disables guest login). Shared-login
@@ -195,9 +199,8 @@ doc chose, so behavior is now identical. Only the comments are stale:
 
 ## Explicitly not actionable
 
-- **GPS rework.** `CommonGpsPrefs`, `GpsGuard`, the `gps` CLI, and
-  `set advert.loc none|share|prefs` replacing `gps advert` (`bed72861`). We have
-  no GPS CLI.
+- **GPS rework.** `CommonGpsPrefs`, `GpsGuard` and the `gps` CLI. We have no
+  GPS CLI.
 - **New companion CLI keys:** `ble.name`, `adc.multiplier`, `buzzer`, `ui.*`.
   Hardware only. `docs/companion_cli.md` is new upstream and lists all of them.
 - **CLI reply casing.** Some `ok`/`error` replies became `OK`/`Error, ...`, all in
@@ -211,8 +214,18 @@ doc chose, so behavior is now identical. Only the comments are stale:
   (`74f1f5a1`).
 - **Radio and platform fixes.** Dropping LoRa packets with no CRC (`c79500e6`),
   the CC310 verify mutex (`ab7b5d87`), CLI reply buffer overflows (`22465869`),
-  mDNS, the `MeshEventListener` UI refactor, STM32 room server, boards. Firmware
-  only.
+  the `MeshEventListener` UI refactor, STM32 room server, boards. Firmware only.
+
+## Not done
+
+- **`set advert.loc none|share|prefs`** (`bed72861`) replaced `gps advert`, but
+  it isn't GPS-only: repeaters and room servers get it too, defaulting to
+  `prefs`. `none` keeps lat/lon but leaves them out of adverts. Only `share`
+  needs a GPS. We have no such key.
+- **mDNS for companions on TCP** (`9a2230b6`, `85bba107`). Firmware advertises
+  `_meshcore._tcp` with the hostname `meshcore_<name>` and TXT records for the
+  node name, firmware version, protocol version (the version code) and build
+  date and time. Our companion serves TCP but doesn't advertise it.
 
 ## Forks
 

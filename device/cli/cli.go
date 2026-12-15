@@ -19,11 +19,11 @@ var ErrUnknownKey = errors.New("unknown or read-only config key")
 // by the "ver" CLI command when a role doesn't override it. It includes the
 // leading "v" like the firmware's FIRMWARE_VERSION macro, because the phone apps
 // parse this exact shape to gate which settings they let you edit.
-const FirmwareVersion = "v1.18.0"
+const FirmwareVersion = "v1.19.0"
 
 // FirmwareBuildDate is the build date of the firmware release FirmwareVersion
 // names, for roles that report one without being given their own.
-const FirmwareBuildDate = "15 Oct 2026"
+const FirmwareBuildDate = "3 Dec 2026"
 
 // ErrBadNameChars rejects a node name containing a character firmware's
 // CommonCLI refuses (see codec.IsValidAdvertName).

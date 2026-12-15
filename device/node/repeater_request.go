@@ -32,7 +32,8 @@ const (
 
 // handleRequest processes an addressed REQ from an authenticated client. Requests
 // from peers not in the ACL are ignored (firmware only accepts REQ/CLI from known
-// clients).
+// clients). As in firmware, only a request that gets a reply advances the
+// client's replay counter and activity time.
 func (n *RepeaterNode) handleRequest(evt *event.RequestReceived) {
 	client := n.acl.GetClient(evt.From)
 	if client == nil {
@@ -43,35 +44,35 @@ func (n *RepeaterNode) handleRequest(evt *event.RequestReceived) {
 		n.log.Debug("request replay", "peer", evt.From.String(), "ts", evt.Tag)
 		return
 	}
-	client.LastReqTimestamp = evt.Tag
-	client.LastActivity = n.base.Clock().GetCurrentTime()
 
+	var replied bool
 	switch evt.RequestType {
 	case codec.ReqTypeGetStats:
 		// Any authenticated client may read status (firmware allows guests).
-		n.sendStatus(evt.Reply, evt.From, evt.Tag)
+		replied = n.sendStatus(evt.Reply, evt.From, evt.Tag)
 	case codec.ReqTypeGetAccessList:
-		if !client.IsAdmin() {
-			return
-		}
-		n.sendAccessList(evt.Reply, evt.From, evt.Tag, evt.RequestData)
+		replied = client.IsAdmin() && n.sendAccessList(evt.Reply, evt.From, evt.Tag, evt.RequestData)
 	case codec.ReqTypeGetNeighbors:
 		// Any authenticated client may query neighbors (firmware allows guests).
-		n.sendNeighbors(evt.Reply, evt.From, evt.Tag, evt.RequestData)
+		replied = n.sendNeighbors(evt.Reply, evt.From, evt.Tag, evt.RequestData)
 	case codec.ReqTypeGetTelemetry:
 		// Any authenticated client may read telemetry; guests get base only.
-		n.sendTelemetry(evt.Reply, evt.From, evt.Tag, evt.RequestData, client)
+		replied = n.sendTelemetry(evt.Reply, evt.From, evt.Tag, evt.RequestData, client)
 	case codec.ReqTypeSubscribe:
-		n.handleSubscribe(evt, client)
+		replied = n.handleSubscribe(evt, client)
 	case codec.ReqTypeUnsubscribe:
-		n.handleUnsubscribe(evt, client)
+		replied = n.handleUnsubscribe(evt, client)
 	default:
 		n.log.Debug("unhandled repeater request", "type", evt.RequestType, "peer", evt.From.String())
+	}
+	if replied {
+		client.LastReqTimestamp = evt.Tag
+		client.LastActivity = n.base.Clock().GetCurrentTime()
 	}
 }
 
 // sendStatus replies to REQ_TYPE_GET_STATUS with a tag-prefixed RepeaterStats.
-func (n *RepeaterNode) sendStatus(reply event.ReplyContext, to core.MeshCoreID, tag uint32) {
+func (n *RepeaterNode) sendStatus(reply event.ReplyContext, to core.MeshCoreID, tag uint32) bool {
 	stats := n.buildStats()
 	resp := make([]byte, 4+RepeaterStatsSize)
 	binary.LittleEndian.PutUint32(resp[0:4], tag)
@@ -79,6 +80,7 @@ func (n *RepeaterNode) sendStatus(reply event.ReplyContext, to core.MeshCoreID, 
 	if err := n.base.SendReply(reply, to, codec.PayloadTypeResponse, resp); err != nil {
 		n.log.Warn("failed to send status", "error", err)
 	}
+	return true
 }
 
 // buildStats populates RepeaterStats from router counters and uptime. Radio and
@@ -100,9 +102,9 @@ func (n *RepeaterNode) buildStats() RepeaterStats {
 
 // sendTelemetry replies to REQ_TYPE_GET_TELEMETRY with a tag-prefixed CayenneLPP
 // buffer from the configured provider. Guests are limited to base telemetry.
-func (n *RepeaterNode) sendTelemetry(reply event.ReplyContext, to core.MeshCoreID, tag uint32, reqData []byte, client *acl.Client) {
+func (n *RepeaterNode) sendTelemetry(reply event.ReplyContext, to core.MeshCoreID, tag uint32, reqData []byte, client *acl.Client) bool {
 	if n.cfg.Telemetry == nil {
-		return
+		return false
 	}
 	body := telemetry.Encode(n.cfg.Telemetry, reqData, client.Permissions)
 	resp := make([]byte, 4+len(body))
@@ -111,14 +113,15 @@ func (n *RepeaterNode) sendTelemetry(reply event.ReplyContext, to core.MeshCoreI
 	if err := n.base.SendReply(reply, to, codec.PayloadTypeResponse, resp); err != nil {
 		n.log.Warn("failed to send telemetry", "error", err)
 	}
+	return true
 }
 
 // sendAccessList replies to REQ_TYPE_GET_ACCESS_LIST (admin only) with a
 // tag-prefixed list of [6-byte pubkey prefix][permissions] entries. Deleted or
 // guest (permissions == 0) entries are skipped, matching the firmware.
-func (n *RepeaterNode) sendAccessList(reply event.ReplyContext, to core.MeshCoreID, tag uint32, reqData []byte) {
+func (n *RepeaterNode) sendAccessList(reply event.ReplyContext, to core.MeshCoreID, tag uint32, reqData []byte) bool {
 	if len(reqData) >= 2 && (reqData[0] != 0 || reqData[1] != 0) {
-		return // reserved params must be zero
+		return false // reserved params must be zero
 	}
 
 	resp := make([]byte, 4, maxRepeaterReplySize)
@@ -141,15 +144,16 @@ func (n *RepeaterNode) sendAccessList(reply event.ReplyContext, to core.MeshCore
 	if err := n.base.SendReply(reply, to, codec.PayloadTypeResponse, resp); err != nil {
 		n.log.Warn("failed to send access list", "error", err)
 	}
+	return true
 }
 
 // sendNeighbors replies to REQ_TYPE_GET_NEIGHBOURS with a tag-prefixed, sorted,
 // paginated list of directly-heard repeater neighbors. Request data is
 // version(1) + count(1) + offset(2) + order_by(1) + prefix_len(1) [+ random(4)].
 // Each entry is [pubkey_prefix][heard_seconds_ago(4)][snr(1)].
-func (n *RepeaterNode) sendNeighbors(reply event.ReplyContext, to core.MeshCoreID, tag uint32, reqData []byte) {
+func (n *RepeaterNode) sendNeighbors(reply event.ReplyContext, to core.MeshCoreID, tag uint32, reqData []byte) bool {
 	if len(reqData) < neighborRequestMinSize || reqData[0] != 0 {
-		return // only request version 0 is supported
+		return false // only request version 0 is supported
 	}
 	count := int(reqData[1])
 	offset := int(binary.LittleEndian.Uint16(reqData[2:4]))
@@ -186,4 +190,5 @@ func (n *RepeaterNode) sendNeighbors(reply event.ReplyContext, to core.MeshCoreI
 	if err := n.base.SendReply(reply, to, codec.PayloadTypeResponse, resp); err != nil {
 		n.log.Warn("failed to send neighbours", "error", err)
 	}
+	return true
 }

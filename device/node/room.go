@@ -188,6 +188,7 @@ func NewRoom(cfg RoomConfig) (*RoomNode, error) {
 	scheduler := advert.NewScheduler(base.Router, advertBuilder, advert.SchedulerConfig{
 		LocalAdvertInterval: localInterval,
 		FloodAdvertInterval: floodInterval,
+		FloodScope:          base.Router.DefaultRegionScope,
 		Logger:              logger,
 	})
 

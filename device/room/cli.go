@@ -33,6 +33,11 @@ func (s *Server) executeCLI(cmd string) string {
 // errRepeatDeprecated is firmware's refusal to turn on repeat for a room server.
 var errRepeatDeprecated = errors.New("repeat now deprecated")
 
+// errPasswordClash refuses an admin password equal to the guest password, or the
+// reverse: the admin password is checked first at login, so guests would get
+// admin. Firmware v1.19's CommonCLI.
+var errPasswordClash = errors.New("admin and guest passwords must differ")
+
 // ExecuteCLI runs a raw CLI command line against the room server's dispatcher
 // and returns the reply text, exactly as a remote admin command would, but
 // without the ACL check or the companion "NN|" correlation prefix. Unlike the
@@ -148,7 +153,13 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 	})
 	d.Key("guest.password", cli.ConfigKey{
 		Get: func() string { return s.cfg.GuestPassword },
-		Set: func(v string) error { s.cfg.GuestPassword = v; return nil },
+		Set: func(v string) error {
+			if v != "" && v == s.cfg.AdminPassword {
+				return errPasswordClash
+			}
+			s.cfg.GuestPassword = v
+			return nil
+		},
 	})
 	d.Key("allow.read.only", cli.ConfigKey{
 		Get: func() string {
@@ -368,11 +379,15 @@ func parseInterval(v string) (uint8, error) {
 	return uint8(iv), nil
 }
 
-// setHops parses a non-negative hop count and applies it via set.
+// setHops parses a hop count of 0 to 64 and applies it via set. As in firmware,
+// 0 stops the matching floods from being forwarded at all.
 func setHops(v string, set func(int)) error {
 	hops, err := strconv.Atoi(v)
 	if err != nil || hops < 0 {
 		return errors.New("expected a non-negative number")
+	}
+	if hops > codec.MaxPathSize {
+		return errors.New("max 64")
 	}
 	set(hops)
 	return nil
@@ -396,6 +411,9 @@ func (s *Server) cliACL() string {
 func (s *Server) cliPassword(args []string) string {
 	if len(args) < 1 {
 		return "Error: usage: password <new>"
+	}
+	if args[0] == s.cfg.GuestPassword {
+		return "Error: " + errPasswordClash.Error()
 	}
 	s.cfg.AdminPassword = args[0]
 	return "OK"

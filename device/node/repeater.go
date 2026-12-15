@@ -209,6 +209,7 @@ func NewRepeater(cfg RepeaterConfig) (*RepeaterNode, error) {
 	scheduler := advert.NewScheduler(base.Router, advertBuilder, advert.SchedulerConfig{
 		LocalAdvertInterval: localInterval,
 		FloodAdvertInterval: floodInterval,
+		FloodScope:          base.Router.DefaultRegionScope,
 		Logger:              logger,
 	})
 
@@ -309,10 +310,10 @@ func (n *RepeaterNode) GetConfig(key string) (string, bool) {
 // console/serial bridge drive the full command set (neighbors, stats-core,
 // get/set, ...) that remote admins reach over the air.
 //
-// It is not synchronized against concurrent over-the-air CLI, which runs on the
-// node's event goroutine. Use it as the node's sole local admin surface, or
-// serialize your own calls; the console adapter in device/console does the
-// latter by running one command at a time.
+// It runs under the router's receive lock, like over-the-air CLI and the
+// telemetry push loop, so it must not be called from an event handler.
 func (n *RepeaterNode) ExecuteCLI(cmd string) string {
-	return n.cli.Execute(cmd)
+	var reply string
+	n.base.Router.WithReceiveLock(func() { reply = n.cli.Execute(cmd) })
+	return reply
 }

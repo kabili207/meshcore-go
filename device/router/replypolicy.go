@@ -65,7 +65,10 @@ func (r *Router) ResolveReplyScope(origPkt *codec.Packet) TransportKey {
 	if origPkt != nil {
 		switch {
 		case origPkt.IsFlood() && isUnscoped(origPkt):
-			requestWasUnscopedFlood = true
+			// Firmware only counts it as the wildcard region when the wildcard
+			// allows flood. Otherwise the scope is unknown and the default applies.
+			rm := r.settings().RegionMap
+			requestWasUnscopedFlood = rm == nil || rm.Wildcard().Flags&RegionDenyFlood == 0
 		case origPkt.RouteType() == codec.RouteTypeTransportFlood:
 			// Resolve the code back to a region we hold a key for. The code is
 			// an HMAC over the request's own payload, so this must be done
@@ -78,7 +81,7 @@ func (r *Router) ResolveReplyScope(origPkt *codec.Packet) TransportKey {
 		}
 	}
 
-	defaultScope := r.defaultRegionKey()
+	defaultScope := r.DefaultRegionScope()
 	if defaultScope.IsNull() {
 		defaultScope = r.cfg.DefaultReplyScope
 	}
@@ -135,9 +138,11 @@ func (r *Router) matchScopeKey(pkt *codec.Packet) (TransportKey, bool) {
 	return TransportKey{}, false
 }
 
-// defaultRegionKey returns the first key of the region map's default region, or
-// a null key when there is none. Firmware derives its default_scope the same way.
-func (r *Router) defaultRegionKey() TransportKey {
+// DefaultRegionScope returns the first key of the region map's default region
+// ("region default"), or a null key when there is none. Firmware derives its
+// default_scope the same way, and also floods its own adverts and room pushes
+// in it.
+func (r *Router) DefaultRegionScope() TransportKey {
 	rm := r.settings().RegionMap
 	if rm == nil {
 		return TransportKey{}

@@ -184,13 +184,19 @@ func (s *MemoryClientStore) allocateSlot() *ClientInfo {
 		return c
 	}
 
-	// Evict least-recently-active non-admin
-	oldestIdx := -1
-	var oldestActivity uint32 = 0xFFFFFFFF
+	// Firmware's ClientACL::putClient: the least-recently-active guest goes
+	// first, since guests are never saved, then the least-recently-active
+	// non-admin. Room logins are never shared, so either may be evicted.
+	oldestIdx, oldestGuestIdx := -1, -1
+	var oldestActivity, oldestGuestActivity uint32 = 0xFFFFFFFF, 0xFFFFFFFF
 
 	for i, c := range s.clients {
 		if c.IsAdmin() {
 			continue
+		}
+		if c.Permissions == 0 && c.LastActivity < oldestGuestActivity {
+			oldestGuestActivity = c.LastActivity
+			oldestGuestIdx = i
 		}
 		if c.LastActivity < oldestActivity {
 			oldestActivity = c.LastActivity
@@ -198,6 +204,9 @@ func (s *MemoryClientStore) allocateSlot() *ClientInfo {
 		}
 	}
 
+	if oldestGuestIdx >= 0 {
+		oldestIdx = oldestGuestIdx
+	}
 	if oldestIdx < 0 {
 		return nil // all admins
 	}

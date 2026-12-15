@@ -118,14 +118,7 @@ func (n *RepeaterNode) buildCLI() *cli.Dispatcher {
 	})
 	d.Key("flood.max", cli.ConfigKey{
 		Get: func() string { return strconv.Itoa(r.GetMaxFloodHops()) },
-		Set: func(v string) error {
-			hops, err := strconv.Atoi(v)
-			if err != nil || hops < 0 {
-				return errors.New("expected a non-negative number")
-			}
-			r.SetMaxFloodHops(hops)
-			return nil
-		},
+		Set: func(v string) error { return setHops(v, r.SetMaxFloodHops) },
 	})
 	d.Key("repeat", cli.ConfigKey{
 		Get: func() string { return onOff(r.GetForwardPackets()) },
@@ -410,11 +403,15 @@ func setCoord(dst **float64, value, errMsg string) error {
 	return nil
 }
 
-// setHops parses a non-negative hop count and applies it via set.
+// setHops parses a hop count of 0 to 64 and applies it via set. As in firmware,
+// 0 stops the matching floods from being forwarded at all.
 func setHops(v string, set func(int)) error {
 	hops, err := strconv.Atoi(v)
 	if err != nil || hops < 0 {
 		return errors.New("expected a non-negative number")
+	}
+	if hops > codec.MaxPathSize {
+		return errors.New("max 64")
 	}
 	set(hops)
 	return nil

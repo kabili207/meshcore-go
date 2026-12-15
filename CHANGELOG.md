@@ -19,6 +19,18 @@ contain breaking changes; those are called out explicitly below.
   *Migration:* code that assigns an `int8` variable to `TZOffset` needs a
   conversion. Saved settings load unchanged, since whole numbers decode into
   the new type.
+- **A flood hop limit of 0 now means 0.** `flood.max`, `flood.max.advert` and
+  `flood.max.unscoped` accept 0 to 64 as in firmware, so `flood.max.unscoped 0`
+  stops all un-scoped floods from being forwarded. Before, 0 restored the
+  default and there was no upper limit. `Router.SetMaxFloodHops`,
+  `SetMaxUnscopedFloodHops` and `SetMaxAdvertFloodHops` follow suit: 0 is a
+  limit and a negative value restores the default.
+
+  *Migration:* a saved `0` for one of these keys now blocks those floods.
+  Callers that passed 0 to a setter to get the default should pass -1.
+- **`RepeaterNode.ExecuteCLI` runs under the router's receive lock**, so local
+  console commands can't race packet handling or the telemetry push loop. It
+  must not be called from an event handler, which already holds the lock.
 
 ### Security
 
@@ -87,7 +99,29 @@ contain breaking changes; those are called out explicitly below.
   `ErrClientsFull`. This matches firmware's `ClientACL::putClient`.
 - **The repeater's admin, guest and read-only passwords must all differ.**
   `password`, `set guest.password` and `set ro.password` refuse a value that
-  matches one of the other two.
+  matches one of the other two. The room server applies the same rule to its
+  admin and guest passwords, as firmware's shared CLI does.
+- **`room.MemoryClientStore` evicts guests first**, then the least recently
+  active non-admin, as firmware's shared `ClientACL::putClient` does on room
+  servers.
+- **A repeater request only uses up its timestamp when it gets a reply.** A
+  refused or unknown request no longer advances the client's replay counter or
+  activity time, matching firmware.
+- **The `region default` scope also covers a node's own floods.** Repeater and
+  room server flood adverts go out in it, and `BaseNode.SendToContact` (room
+  post pushes) floods in it when there's no direct path, ahead of the router's
+  send scope. `advert.SchedulerConfig.FloodScope` and
+  `Router.DefaultRegionScope` expose this.
+- **An un-scoped request through a wildcard that denies flood** now gets its
+  reply in the default scope rather than un-scoped, as in firmware.
+- **Version strings report firmware v1.19.0** (`cli.FirmwareVersion`,
+  build date 3 Dec 2026). The version code stays 14.
+
+### Fixed
+
+- `set af nan` and `set dutycycle nan` are refused, as in firmware v1.19. NaN
+  passed the range checks and switched off the airtime budget.
+- The companion's `get tx` prints a negative power as `> -5`, not `> 251`.
 
 ## [0.2.0] - 2026-12-13
 

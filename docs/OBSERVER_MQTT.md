@@ -77,7 +77,7 @@ Most of the envelope is decoration that nobody reads. The fields that do matter:
 |---|---|---|
 | `radio` | output of `get radio`: `freq,bw,sf,cr` | `"%.6f,%.1f,%d,%d"`, so `"910.525024,62.5,7,5"` |
 | `model` | output of `board` | board name |
-| `firmware_version` | output of `ver` | `v1.18.0` |
+| `firmware_version` | output of `ver` | `v1.19.0` |
 | `client_version` | `meshcoretomqtt/<ver>` | `meshcore/<fw ver>` |
 | `repeat` | not sent | `on`/`off` |
 | `stats` | `battery_mv`, `uptime_secs`, `debug_flags`, `queue_len`, `noise_floor`, `tx_air_secs`, `rx_air_secs`, `recv_errors` | same, but `errors` instead of `debug_flags`, plus `packets_sent`, `packets_received`, `internal_heap` and connection health |
@@ -188,7 +188,7 @@ Sends the recommended format above, on the `chore/meshcore-go-1.18` branch
 - An enabled observer needs a real IATA code, not `XXX`.
 
 Version strings follow the other uploaders: `firmware_version` is
-`v1.18.0-meshcore-go-<commit>`, and `client_version` is
+`v1.19.0-meshcore-go-<commit>`, and `client_version` is
 `meshcore-room-server/<version>`, where the version comes from a build flag or
 the stamped commit.
 
