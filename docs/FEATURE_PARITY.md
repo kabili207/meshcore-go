@@ -11,7 +11,7 @@ purpose. Gaps are tracked in one place, [TODO.md](TODO.md).
   `~/Projects/PlatformIO/MeshCore`. See `UPGRADE_1.17.md`, `UPGRADE_1.18.md` and `UPGRADE_1.19.md`
   for each release's delta and what it required.
 
-Reviewed against the code on 2026-10-22. Claims here have a history of drifting
+Reviewed against the code on 2026-12-15. Claims here have a history of drifting
 behind the implementation; when in doubt, trust the code and fix this file.
 
 Two structural facts shape everything:
@@ -50,7 +50,8 @@ hardware TODO), trace forwarding, multipart ACK handling, packet dedup.
 firmware:
 
 - **Relays:** a random wait of up to 5 × airtime × `txdelay` (0.5) for floods and
-  `direct.txdelay` (0.3) for direct packets. Airtime is estimated by a port of
+  `direct.txdelay` for direct packets (0.3 on the repeater, 0.2 on the room
+  server, as in firmware). Airtime is estimated by a port of
   RadioLib's time-on-air formula, from `RadioParams` (default 869.618,62.5,8,5).
 - **Forwarded ACKs:** the multi-ack copies go first, 300ms apart, and relayed
   multi-acks wait for the copies still coming.
@@ -59,8 +60,8 @@ firmware:
 
 - **Airtime budget:** queued sends are held to a duty cycle of 1/(1+`af`) over an
   hour, charged with each packet's estimated airtime (`Router.SetAirtimeFactor`).
-  The repeater and companion default to firmware's `af` 1.0 (50%); the router
-  alone has no limit. The `af` and `dutycycle` CLI keys set it.
+  The repeater, room server and companion default to firmware's `af` 1.0 (50%);
+  the router alone has no limit. The `af` and `dutycycle` CLI keys set it.
 - **Channel sensing:** a transport implementing `transport.ChannelSensor` holds
   sends while its channel is busy, rechecking every 200ms and giving up after 4s,
   as firmware's CAD does. None of the bundled transports can sense yet.
@@ -138,8 +139,8 @@ companion CLI (`CMD_RUN_CLI_COMMAND`), `CMD_SEND_BINARY_REQ` and `CMD_SEND_ANON_
 with replies and unmatched responses forwarded as `PUSH_CODE_BINARY_RESPONSE`, and
 login failures pushed as `PUSH_CODE_LOGIN_FAIL`.
 
-Sends go through the chat layer when the optional callbacks are set: DMs report
-the real ACK hash and timeout, channel messages carry the node name, and the
+Sends go through the chat layer when the optional callbacks are set: DMs and
+requests report the real ACK hash or tag, route and timeout, channel messages carry the node name, and the
 app's path hash mode, multi-ACK, auto-add and radio settings reach the node.
 
 The remaining gaps are listed in [TODO.md](TODO.md).
@@ -159,8 +160,8 @@ region CLI, transport keys / scoped flood, self-advert scheduling, packet counte
 dedup, TRACE forwarding, tiered flood caps.
 
 **Control plane:** admin login + ACL, the shared `device/cli` surface (admin-gated
-`TXT_TYPE_CLI`), `GET_STATUS` / `GET_ACCESS_LIST` / `GET_NEIGHBOURS` / `GET_TELEMETRY`
-as REQ types, `SUBSCRIBE` / `UNSUBSCRIBE` with telemetry pushed when it moves past
+`TXT_TYPE_CLI`), `GET_STATUS` / `GET_ACCESS_LIST` / `GET_NEIGHBOURS` / `GET_TELEMETRY` /
+`GET_OWNER_INFO` as REQ types, `SUBSCRIBE` / `UNSUBSCRIBE` with telemetry pushed when it moves past
 the subscriber's min deltas (`repeater_subscribe.go`), owner-info / regions / clock as direct-routed ANON_REQ types
 (`repeater_anon.go`), a dedicated neighbor table with per-neighbor SNR and heard
 timestamps, node discovery (`repeater_discover.go`), and rate limiting
@@ -214,7 +215,8 @@ codec, a time-series ring buffer with min/max/avg, telemetry request/response wi
 Go has the wire format plus telemetry plumbing: `NodeTypeSensor = 0x04` so adverts
 parse, and both the room server and repeater answer `GET_TELEMETRY` via the shared
 `telemetry.Provider` (the host app populates a CayenneLPP encoder, gated by the
-firmware permission mask), using go-cayenne-lib.
+firmware permission mask), using go-cayenne-lib. Without a provider they still
+reply, with no readings, as firmware always answers.
 
 The sensor node itself is not started; see [TODO.md](TODO.md).
 

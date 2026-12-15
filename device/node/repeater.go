@@ -50,8 +50,9 @@ type RepeaterConfig struct {
 	// MaxNeighbors caps the directly-heard neighbor table. Default: 32.
 	MaxNeighbors int
 
-	// ACLPersistence, if set, makes the admin client list durable across restarts
-	// (firmware persists admins to flash). See acl.NewFileStore.
+	// ACLPersistence, if set, makes the client list durable across restarts.
+	// Like firmware, it saves every client above guest that isn't a shared
+	// login (acl.SavedByDefault). See acl.NewFileStore.
 	ACLPersistence acl.Persistence
 
 	// Telemetry, if set, answers GET_TELEMETRY requests by populating a CayenneLPP
