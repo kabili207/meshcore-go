@@ -20,7 +20,12 @@ func buildRepeaterCLI(t *testing.T, n *RepeaterNode, client *crypto.KeyPair, cmd
 // buildRepeaterTxt builds an addressed TXT_MSG of the given text type from client.
 func buildRepeaterTxt(t *testing.T, n *RepeaterNode, client *crypto.KeyPair, txtType uint8, cmd string) *codec.Packet {
 	t.Helper()
-	content := codec.BuildTxtMsgContent(200, txtType, 0, cmd, nil)
+	return buildRepeaterTxtAt(t, n, client, 200, txtType, cmd)
+}
+
+func buildRepeaterTxtAt(t *testing.T, n *RepeaterNode, client *crypto.KeyPair, ts uint32, txtType uint8, cmd string) *codec.Packet {
+	t.Helper()
+	content := codec.BuildTxtMsgContent(ts, txtType, 0, cmd, nil)
 	repeaterPub := n.base.PublicKey()
 	secret, err := crypto.ComputeSharedSecret(client.PrivateKey, repeaterPub[:])
 	if err != nil {

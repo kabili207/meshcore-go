@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -45,7 +46,10 @@ func (n *RepeaterNode) handleCLIMessage(evt *event.TextMessageReceived) {
 		return
 	}
 
-	prefix, cmd := cli.SplitReplyPrefix(evt.Message)
+	prefix, cmd := "", evt.Message
+	if !n.cli.Capturing() {
+		prefix, cmd = cli.SplitReplyPrefix(cmd)
+	}
 
 	reply := n.cli.ExecuteFrom(evt.Timestamp, cmd)
 	if reply == "" {
@@ -70,6 +74,10 @@ func (n *RepeaterNode) buildCLI() *cli.Dispatcher {
 
 	// --- Config keys ---
 	cli.IdentityKeys(d, n.appData)
+	cli.HardwareKeys(d)
+	d.Key("advert.loc", cli.AdvertLocKey(
+		func() advert.LocationPolicy { return advert.LocationPolicy(n.advertLoc.Load()) },
+		func(p advert.LocationPolicy) { n.advertLoc.Store(uint32(p)) }))
 	cli.RouterKeys(d, r)
 	d.Key("repeat", cli.ConfigKey{
 		Get: func() string { return onOff(r.GetForwardPackets()) },
@@ -108,6 +116,7 @@ func (n *RepeaterNode) buildCLI() *cli.Dispatcher {
 	// Firmware matches "ver" as a 3-char prefix, so "ver" and "version" both hit
 	// the same handler. Register both explicitly since our dispatcher matches the
 	// full command word.
+	d.Command("board", func([]string) string { return cmp.Or(n.cfg.Model, "meshcore-go") })
 	d.Command("ver", func([]string) string { return n.cliVer() })
 	d.Command("version", func([]string) string { return n.cliVer() })
 	d.Handle("clock", func(c cli.Call) string {
@@ -152,6 +161,9 @@ func (n *RepeaterNode) buildCLI() *cli.Dispatcher {
 	d.Command("region", func(args []string) string {
 		if len(args) > 0 && args[0] == "save" {
 			n.discoveryMod.Store(n.base.Clock().GetCurrentTime())
+		}
+		if len(args) > 0 && args[0] == "load" {
+			return cli.RegionLoadCommand(d, r)
 		}
 		return cli.RegionCommand(r, n.cfg.OnRegionsChanged, args)
 	})

@@ -447,6 +447,25 @@ func TestRoomCLI_RegionDefaultRefreshesScope(t *testing.T) {
 	}
 }
 
+// A load that drops the default region clears the router's default scope, and
+// the console's lines reach the loader before the room's own intercepts.
+func TestRoomCLI_RegionLoad(t *testing.T) {
+	h := newTestHarness(t)
+	h.router.SetRegionMap(router.NewRegionMap(nil))
+	h.server.ExecuteCLI("region default home")
+	for _, line := range []string{"region load", " other F", "  room.post"} {
+		if got := h.server.ExecuteCLI(line); got != "" {
+			t.Fatalf("%q replied %q", line, got)
+		}
+	}
+	if got := h.server.ExecuteCLI(""); got != "OK - loaded 2 regions" {
+		t.Fatalf("end of load = %q", got)
+	}
+	if got := h.router.DefaultRegionScope(); got != (router.TransportKey{}) {
+		t.Error("default scope survived the load that removed its region")
+	}
+}
+
 // Firmware's room.post stores a post from the room itself, which every client
 // then receives.
 func TestRoomCLI_RoomPost(t *testing.T) {

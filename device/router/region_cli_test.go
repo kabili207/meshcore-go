@@ -14,18 +14,22 @@ func runCLI(m *RegionMap, line string, save func() error) string {
 func TestRegionCLIPutGetRemove(t *testing.T) {
 	m := NewRegionMap(nil)
 
-	if got := runCLI(m, "put #us", nil); got != "OK" {
+	if got := runCLI(m, "put #us", nil); got != "OK - (flood allowed)" {
 		t.Fatalf("put: %q", got)
 	}
 	if m.FindByName("us") == nil {
 		t.Fatal("put did not create the region")
 	}
 
-	// New regions deny flood, so get shows no trailing "F".
+	// put allows flood, so get shows a trailing "F".
+	if got := runCLI(m, "get us", nil); got != " #us F" {
+		t.Errorf("get after put: %q, want %q", got, " #us F")
+	}
+
+	runCLI(m, "denyf us", nil)
 	if got := runCLI(m, "get us", nil); got != " #us " {
 		t.Errorf("get (denied): %q, want %q", got, " #us ")
 	}
-
 	if got := runCLI(m, "allowf us", nil); got != "OK" {
 		t.Errorf("allowf: %q", got)
 	}
@@ -51,7 +55,7 @@ func TestRegionCLIPutGetRemove(t *testing.T) {
 func TestRegionCLIPutWithParent(t *testing.T) {
 	m := NewRegionMap(nil)
 	runCLI(m, "put #na", nil)
-	if got := runCLI(m, "put #us na", nil); got != "OK" {
+	if got := runCLI(m, "put #us na", nil); got != "OK - (flood allowed)" {
 		t.Fatalf("put with parent: %q", got)
 	}
 
@@ -62,8 +66,8 @@ func TestRegionCLIPutWithParent(t *testing.T) {
 	}
 
 	// get shows the parent in parentheses.
-	if got := runCLI(m, "get us", nil); got != " #us (#na) " {
-		t.Errorf("get with parent: %q, want %q", got, " #us (#na) ")
+	if got := runCLI(m, "get us", nil); got != " #us (#na) F" {
+		t.Errorf("get with parent: %q, want %q", got, " #us (#na) F")
 	}
 
 	if got := runCLI(m, "put #x #missing", nil); got != "Err - unknown parent" {
@@ -106,7 +110,8 @@ func TestRegionCLIList(t *testing.T) {
 	m := NewRegionMap(nil)
 	runCLI(m, "put #us", nil)
 	runCLI(m, "allowf us", nil)
-	runCLI(m, "put #eu", nil) // stays denied
+	runCLI(m, "put #eu", nil) // put allows flood, as in firmware
+	runCLI(m, "denyf eu", nil)
 
 	// Wildcard defaults to flood-allowed, so it shows in "allowed".
 	if got := runCLI(m, "list allowed", nil); got != "*,us" {
@@ -204,5 +209,92 @@ func TestRegionCLIDefault(t *testing.T) {
 	}
 	if saves != 3 {
 		t.Errorf("saves = %d, want 3 (each change saves)", saves)
+	}
+}
+
+func TestRegionCLIPutAllowsFloodOnExisting(t *testing.T) {
+	m := NewRegionMap(nil)
+	runCLI(m, "put #us", nil)
+	runCLI(m, "denyf us", nil)
+	runCLI(m, "put #us", nil)
+	if m.FindByName("us").Flags&RegionDenyFlood != 0 {
+		t.Error("put should allow flood on an existing region too")
+	}
+}
+
+func TestRegionCLIDef(t *testing.T) {
+	m := NewRegionMap(nil)
+	runCLI(m, "put #eu", nil)
+	runCLI(m, "denyf eu", nil)
+	got := runCLI(m, "def na us|na ca", nil)
+	na, us, ca := m.FindByName("na"), m.FindByName("us"), m.FindByName("ca")
+	if na == nil || us == nil || ca == nil {
+		t.Fatalf("def did not create the regions: %q", got)
+	}
+	// us goes under na, then the jump puts the cursor back on na for ca.
+	if na.Parent != 0 || us.Parent != na.ID || ca.Parent != na.ID {
+		t.Errorf("parents: na=%d us=%d ca=%d, na id %d", na.Parent, us.Parent, ca.Parent, na.ID)
+	}
+	if na.Flags|us.Flags|ca.Flags != 0 {
+		t.Error("def should allow flood on every region it names")
+	}
+	if got != strings.TrimRight(m.ExportString(), "\n") {
+		t.Errorf("def reply = %q, want the map export", got)
+	}
+	for line, want := range map[string]string{
+		"def":           "Err - empty def",
+		"def |na":       "Err - empty name",
+		"def x|":        "Err - empty jump",
+		"def y|nowhere": "Err - unknown jump: nowhere",
+		"def a.b":       "Err - put failed: a.b",
+	} {
+		if got := runCLI(m, line, nil); got != want {
+			t.Errorf("%q = %q, want %q", line, got, want)
+		}
+	}
+	if m.FindByName("eu").Flags&RegionDenyFlood == 0 {
+		t.Error("def changed a region it didn't name")
+	}
+}
+
+func TestRegionLoad(t *testing.T) {
+	m := NewRegionMap(nil)
+	runCLI(m, "put #old", nil)
+	runCLI(m, "put #keep", nil)
+	runCLI(m, "default keep", nil)
+	runCLI(m, "home keep", nil)
+	runCLI(m, "denyf keep", nil)
+	keep := *m.FindByName("keep")
+
+	l := m.StartLoad()
+	for _, line := range []string{" na F", "  us", "  keep F", "   deep F", "      skipped"} {
+		if reply, done := l.Line(line); reply != "" || done {
+			t.Fatalf("line %q replied %q, done %v", line, reply, done)
+		}
+	}
+	if m.FindByName("na") != nil {
+		t.Fatal("the map changed before the load ended")
+	}
+	if reply, done := l.Line("  "); !done || reply != "OK - loaded 4 regions" {
+		t.Fatalf("end = %q, %v", reply, done)
+	}
+	na, us, k, deep := m.FindByName("na"), m.FindByName("us"), m.FindByName("keep"), m.FindByName("deep")
+	if na == nil || us == nil || k == nil || deep == nil || m.FindByName("old") != nil {
+		t.Fatalf("loaded map:\n%s", m.ExportString())
+	}
+	if us.Parent != na.ID || k.Parent != na.ID || deep.Parent != k.ID {
+		t.Error("indentation did not set the parents")
+	}
+	if na.Flags != 0 || us.Flags != RegionDenyFlood {
+		t.Errorf("flags na=%d us=%d, want F to allow flood and its absence to deny", na.Flags, us.Flags)
+	}
+	if k.ID != keep.ID || k.Flags != keep.Flags {
+		t.Errorf("existing region = %+v, want its old id and flags %+v", *k, keep)
+	}
+	if def := m.DefaultRegion(); def == nil || def.Name != "keep" {
+		t.Errorf("default region = %v, want it kept", def)
+	}
+	if home := m.HomeRegion(); home == nil || home.Name != "keep" {
+		t.Errorf("home region = %v, want it kept", home)
 	}
 }

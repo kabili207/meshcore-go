@@ -157,3 +157,48 @@ func TestRoom_RegionMapDoesNotGateForwarding(t *testing.T) {
 		t.Errorf("sent %d packets, want the flood forwarded", len(ct.snapshot()))
 	}
 }
+
+func TestNewRoom_AdvertLocAndBoard(t *testing.T) {
+	kp, err := crypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lat, lon := 45.5, -122.6
+	n, err := NewRoom(RoomConfig{
+		PrivateKey:      ed25519.PrivateKey(kp.PrivateKey),
+		Lat:             &lat,
+		Lon:             &lon,
+		CurrentLocation: func() (float64, float64) { return 1.5, 2.5 },
+		Room: room.ServerConfig{
+			Clients: room.NewMemoryClientStore(4),
+			Posts:   room.NewMemoryPostStore(4),
+			Model:   "test-board",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := n.Server()
+	if got := srv.ExecuteCLI("board"); got != "test-board" {
+		t.Errorf("board = %q", got)
+	}
+	if got := srv.ExecuteCLI("get advert.loc"); got != "> prefs" {
+		t.Errorf("get advert.loc = %q, want firmware's default", got)
+	}
+	ct := &captureTransport{}
+	n.base.Router.AddTransport(ct, transport.PacketSourceMQTT)
+	for _, tt := range []struct {
+		policy   string
+		lat, lon float64
+	}{{"prefs", lat, lon}, {"share", 1.5, 2.5}} {
+		if got := srv.ExecuteCLI("set advert.loc " + tt.policy); got != "OK" {
+			t.Fatalf("set advert.loc %s = %q", tt.policy, got)
+		}
+		n.AdvertScheduler().SendNow(false)
+		sent := ct.snapshot()
+		adv, err := codec.ParseAdvertPayload(sent[len(sent)-1].Payload)
+		if err != nil || adv.AppData.Lat == nil || *adv.AppData.Lat != tt.lat || *adv.AppData.Lon != tt.lon {
+			t.Errorf("%s: advert = %+v, %v; want %v,%v", tt.policy, adv.AppData, err, tt.lat, tt.lon)
+		}
+	}
+}

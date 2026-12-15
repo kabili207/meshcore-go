@@ -98,6 +98,15 @@ type RepeaterConfig struct {
 	Lat  *float64 // Optional GPS latitude.
 	Lon  *float64 // Optional GPS longitude.
 
+	// CurrentLocation, if set, gives the live position adverts carry under
+	// "set advert.loc share". Without it, share advertises 0,0, as firmware
+	// does on a board with no GPS.
+	CurrentLocation func() (lat, lon float64)
+
+	// Model is the "board" CLI reply, firmware's manufacturer name.
+	// Default: "meshcore-go".
+	Model string
+
 	// OwnerInfo is a free-form owner/contact string exposed via the "owner.info"
 	// CLI key. Stored for the app to consume; not applied by the library.
 	OwnerInfo string
@@ -137,6 +146,7 @@ type RepeaterNode struct {
 	subs            map[core.MeshCoreID]*telemSub // guarded by the router's receive lock
 	discoveryMod    atomic.Uint32
 	appData         *codec.AdvertAppData
+	advertLoc       *atomic.Uint32 // an advert.LocationPolicy
 	cfg             RepeaterConfig
 	startTime       time.Time
 	log             *slog.Logger
@@ -201,11 +211,15 @@ func NewRepeater(cfg RepeaterConfig) (*RepeaterNode, error) {
 		Lat:      cfg.Lat,
 		Lon:      cfg.Lon,
 	}
+	advertLoc := new(atomic.Uint32)
+	advertLoc.Store(uint32(advert.LocationPrefs))
 	advertBuilder := advert.NewSelfAdvertBuilder(&advert.SelfAdvertConfig{
-		PrivateKey: cfg.PrivateKey,
-		PublicKey:  base.PublicKey(),
-		Clock:      clk,
-		AppData:    appData,
+		PrivateKey:      cfg.PrivateKey,
+		PublicKey:       base.PublicKey(),
+		Clock:           clk,
+		AppData:         appData,
+		Location:        func() advert.LocationPolicy { return advert.LocationPolicy(advertLoc.Load()) },
+		CurrentLocation: cfg.CurrentLocation,
 	})
 
 	localInterval := cfg.AdvertLocalInterval
@@ -242,6 +256,7 @@ func NewRepeater(cfg RepeaterConfig) (*RepeaterNode, error) {
 		anonLimiter: newRateLimiter(4, 180),
 		subs:        make(map[core.MeshCoreID]*telemSub),
 		appData:     appData,
+		advertLoc:   advertLoc,
 		cfg:         cfg,
 		startTime:   time.Now(),
 		log:         logger.WithGroup("repeater"),

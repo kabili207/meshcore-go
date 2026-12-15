@@ -13,11 +13,13 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kabili207/meshcore-go/core/clock"
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/device/ack"
+	"github.com/kabili207/meshcore-go/device/advert"
 	"github.com/kabili207/meshcore-go/device/cli"
 	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/device/router"
@@ -136,6 +138,10 @@ type ServerConfig struct {
 	GetMultiAcks func() int
 	SetMultiAcks func(int)
 
+	// Model is the "board" CLI reply, firmware's manufacturer name.
+	// Default: "meshcore-go".
+	Model string
+
 	// BootloaderVersion is returned by "get bootloader.ver". On Go nodes
 	// (not running on NRF52 hardware), this is typically "ERROR: unsupported".
 	BootloaderVersion string
@@ -170,6 +176,8 @@ type Server struct {
 	cli    *cli.Dispatcher
 	echo   cli.EchoGuard
 
+	advertLoc atomic.Uint32 // an advert.LocationPolicy, set by "set advert.loc"
+
 	// sender routes responses back to clients. The handler methods (HandleLogin,
 	// HandleTextMessage, and so on) need it to reply at all; with it nil the
 	// server processes packets and silently produces no output. RoomNode wires
@@ -180,6 +188,12 @@ type Server struct {
 	nextClientIdx int
 	nextPush      time.Time        // no push before this; see holdPush
 	nowFn         func() time.Time // time.Now, replaced in tests
+}
+
+// AdvertLocation reports the "advert.loc" policy, firmware's choice of the
+// location adverts carry. RoomNode's advert builder follows it.
+func (s *Server) AdvertLocation() advert.LocationPolicy {
+	return advert.LocationPolicy(s.advertLoc.Load())
 }
 
 // SetSender sets the NodeSender used by event-based handler methods
@@ -261,6 +275,7 @@ func NewServer(cfg ServerConfig) *Server {
 		log:   logger.WithGroup("room"),
 		nowFn: time.Now,
 	}
+	s.advertLoc.Store(uint32(advert.LocationPrefs))
 	s.cli = s.buildCLI()
 	s.syncPeers() // clients restored from persistence
 	return s

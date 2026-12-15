@@ -91,14 +91,16 @@ rest-of-line values:
 - flood caps, `owner.info`, `advert.interval`, `multi.acks`, `advert`,
   `advert.zerohop`, `get`/`set radio` and `clear stats`
 - `get acl` and `stats-*` from the local console only, as in firmware
+- `board`, `advert.loc`, `region load` and `region def`
 
 The repeater adds `neighbors`, `neighbor.remove`, `discover.neighbors` and legacy
 plain-text CLI. The room server adds `room.post`.
 
-Missing commands that aren't hardware-related: `board`, `advert.loc`,
-`get`/`set prv.key`, `region load` and `region def`. The rest are hardware or
-radio (gps, sensor, log, ota, tempradio, bridge.*, pwrmgt.*, radio tuning) and stay
-N/A. `stats-radio` returns `unsupported` in both roles.
+The one missing command that isn't hardware-related is `get`/`set prv.key`. The
+rest are hardware or radio (gps, sensor, log, ota, tempradio, bridge.*, pwrmgt.*,
+radio tuning) and stay N/A. `stats-radio` returns `unsupported` in both roles, and
+`get bridge.type`, `get pwrmgt.support` and `adc.multiplier` reply as a board
+without those features does.
 
 The companion CLI takes the radio keys it keeps in its settings (`radio`, `af`,
 `dutycycle`, `tx`, `rxdelay`, `path.hash.mode`, `multi.acks`), but not the ones for
@@ -240,6 +242,11 @@ where it was decided.
   Go applies it at once. Setting the clock needs `OnSetClock`. `neighbor.remove`
   with no key is refused, where firmware's empty prefix clears every neighbor.
   Number keys refuse text that isn't a number, which firmware reads as 0.
+- **`region load` keeps the home and default regions** while they survive the
+  load. Firmware's load also resets them and the wildcard's flags, which looks
+  unintended (`device/router/region_load.go`).
+- **`advert.loc prefs` with no lat and lon set** advertises no location. Firmware
+  advertises 0,0.
 - **Anonymous contacts** keep their learned path when a real advert replaces them,
   and are left alone when the advert isn't auto-added. Firmware drops both. Our
   repeaters and room servers route replies to logged-in clients through these

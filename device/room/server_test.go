@@ -1719,3 +1719,37 @@ func TestHandleTextMessage_RemoteCLIIsNotSerial(t *testing.T) {
 		t.Errorf("remote stats-core = %q, want Unknown command", content.Message)
 	}
 }
+
+// While "region load" runs, CLI lines skip the room's own intercepts.
+func TestHandleTextMessage_RegionLoad(t *testing.T) {
+	h := newTestHarness(t)
+	h.router.SetRegionMap(router.NewRegionMap(nil))
+	sender := &mockSender{}
+	h.server.SetSender(sender)
+	_, clientID := h.makeClientKeyAndContact(t)
+	if _, err := h.clients.AddClient(&ClientInfo{Client: acl.Client{ID: clientID, Permissions: codec.PermACLAdmin}}); err != nil {
+		t.Fatal(err)
+	}
+	ts := h.clk.GetCurrentTime()
+	for i, line := range []string{"region load", " na F", "  room.post", " "} {
+		h.server.HandleTextMessage(&event.TextMessageReceived{
+			Event:     event.Event{From: clientID},
+			Message:   line,
+			TxtType:   codec.TxtTypeCLI,
+			Timestamp: ts + uint32(i),
+		})
+	}
+	if len(sender.replies) != 1 {
+		t.Fatalf("got %d replies, want only the end of the load", len(sender.replies))
+	}
+	content, err := codec.ParseTxtMsgContent(sender.replies[0].plaintext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content.Message != "OK - loaded 2 regions" {
+		t.Errorf("end of load = %q", content.Message)
+	}
+	if h.router.RegionMap().FindByName("room") == nil {
+		t.Error("room.post line was not loaded as a region")
+	}
+}

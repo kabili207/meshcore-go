@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/kabili207/meshcore-go/core/codec"
+	"github.com/kabili207/meshcore-go/device/advert"
 )
 
 func TestPasswordKeys(t *testing.T) {
@@ -81,5 +82,47 @@ func TestIdentityKeys(t *testing.T) {
 	}
 	if got := d.Execute("set name bad:name"); got != "Error, bad chars" {
 		t.Errorf("set name bad:name = %q", got)
+	}
+}
+
+func TestHardwareKeys(t *testing.T) {
+	d := New()
+	HardwareKeys(d)
+	for cmd, want := range map[string]string{
+		"get bridge.type":        "> none",
+		"get pwrmgt.support":     "> unsupported",
+		"get adc.multiplier":     "Error: unsupported",
+		"set adc.multiplier 1.5": "Error: unsupported",
+	} {
+		if got := d.Execute(cmd); got != want {
+			t.Errorf("%q = %q, want %q", cmd, got, want)
+		}
+	}
+}
+
+func TestAdvertLocKey(t *testing.T) {
+	policy := advert.LocationPrefs
+	d := New()
+	d.Key("advert.loc", AdvertLocKey(func() advert.LocationPolicy { return policy }, func(p advert.LocationPolicy) { policy = p }))
+	if got := d.Execute("get advert.loc"); got != "> prefs" {
+		t.Errorf("get = %q", got)
+	}
+	for _, tt := range []struct {
+		value string
+		want  advert.LocationPolicy
+		reply string
+	}{
+		{"none", advert.LocationNone, "OK"},
+		{"sharex", advert.LocationShare, "OK"}, // firmware matches the prefix
+		{"prefs", advert.LocationPrefs, "OK"},
+		{"gps", advert.LocationPrefs, "Error, invalid policy"},
+		{" none", advert.LocationPrefs, "Error, invalid policy"},
+	} {
+		if got := d.Execute("set advert.loc " + tt.value); got != tt.reply || policy != tt.want {
+			t.Errorf("set %q = %q, policy %d; want %q, %d", tt.value, got, policy, tt.reply, tt.want)
+		}
+	}
+	if got := d.Execute("get advert.loc"); got != "> prefs" {
+		t.Errorf("get after set = %q", got)
 	}
 }

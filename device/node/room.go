@@ -46,6 +46,11 @@ type RoomConfig struct {
 	Lat      *float64 // Optional GPS latitude.
 	Lon      *float64 // Optional GPS longitude.
 
+	// CurrentLocation, if set, gives the live position adverts carry under
+	// "set advert.loc share". Without it, share advertises 0,0, as firmware
+	// does on a board with no GPS.
+	CurrentLocation func() (lat, lon float64)
+
 	// AdvertLocalInterval is the local (zero-hop) advert interval in firmware
 	// units (value * 2 minutes). Default: 1 (2 minutes).
 	AdvertLocalInterval uint8
@@ -176,10 +181,12 @@ func NewRoom(cfg RoomConfig) (*RoomNode, error) {
 	srv.SetSender(base) // BaseNode implements room.NodeSender
 
 	advertBuilder := advert.NewSelfAdvertBuilder(&advert.SelfAdvertConfig{
-		PrivateKey: cfg.PrivateKey,
-		PublicKey:  base.PublicKey(),
-		Clock:      clk,
-		AppData:    roomCfg.AppData,
+		PrivateKey:      cfg.PrivateKey,
+		PublicKey:       base.PublicKey(),
+		Clock:           clk,
+		AppData:         roomCfg.AppData,
+		Location:        srv.AdvertLocation,
+		CurrentLocation: cfg.CurrentLocation,
 	})
 
 	localInterval := cfg.AdvertLocalInterval

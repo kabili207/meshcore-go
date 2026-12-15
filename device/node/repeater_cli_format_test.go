@@ -1,6 +1,7 @@
 package node
 
 import (
+	"crypto/ed25519"
 	"encoding/binary"
 	"strings"
 	"testing"
@@ -119,5 +120,89 @@ func TestRepeaterCLI_ClearStats(t *testing.T) {
 	n.cli.Execute("clear stats")
 	if got := n.base.Router.Counters().Snapshot().RecvFlood; got != 0 {
 		t.Errorf("RecvFlood = %d after clear stats", got)
+	}
+}
+
+// While "region load" runs, lines reach the loader untouched: the indent is
+// data, and a companion reply prefix is not stripped.
+func TestRepeaterCLI_RegionLoadOverTheAir(t *testing.T) {
+	n, ct := newTestRepeater(t, "adminpw", "guestpw")
+	client, _ := crypto.GenerateKeyPair()
+	loginAdmin(t, n, client)
+	send := func(ts uint32, cmd string) string {
+		t.Helper()
+		before := len(ct.sent)
+		n.base.processPacket(buildRepeaterTxtAt(t, n, client, ts, codec.TxtTypeCLI, cmd), transport.PacketSourceMQTT)
+		if len(ct.sent) == before {
+			return ""
+		}
+		reply, _ := lastCLIReply(t, n, client, ct)
+		return reply
+	}
+	if got := send(300, "01|region load"); got != "" {
+		t.Fatalf("region load replied %q", got)
+	}
+	send(301, " na F")
+	send(302, "  us")
+	send(303, "02| eu") // indent 0 once the prefix stays: skipped
+	if got := send(304, " "); got != "OK - loaded 2 regions" {
+		t.Fatalf("end of load = %q", got)
+	}
+	rm := n.base.Router.RegionMap()
+	if na, us := rm.FindByName("na"), rm.FindByName("us"); na == nil || us == nil || us.Parent != na.ID {
+		t.Errorf("loaded map:\n%s", rm.ExportString())
+	}
+	if got := send(305, "03|region get us"); got != "03| us (na) " {
+		t.Errorf("after load = %q, want the prefix handled again", got)
+	}
+}
+
+func TestRepeaterCLI_BoardAndHardwareKeys(t *testing.T) {
+	n, _ := newTestRepeater(t, "adminpw", "guestpw")
+	for cmd, want := range map[string]string{
+		"board":              "meshcore-go",
+		"get bridge.type":    "> none",
+		"get pwrmgt.support": "> unsupported",
+		"get adc.multiplier": "Error: unsupported",
+		"get advert.loc":     "> prefs",
+	} {
+		if got := n.ExecuteCLI(cmd); got != want {
+			t.Errorf("%q = %q, want %q", cmd, got, want)
+		}
+	}
+	n.cfg.Model = "test-board"
+	if got := n.ExecuteCLI("board"); got != "test-board" {
+		t.Errorf("board with Model = %q", got)
+	}
+}
+
+func TestRepeaterCLI_AdvertLoc(t *testing.T) {
+	kp, _ := crypto.GenerateKeyPair()
+	lat, shared := 45.5, 1.5
+	n, err := NewRepeater(RepeaterConfig{
+		PrivateKey:      ed25519.PrivateKey(kp.PrivateKey),
+		Lat:             &lat,
+		Lon:             &lat,
+		CurrentLocation: func() (float64, float64) { return 1.5, 2.5 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := &captureTransport{}
+	n.base.Router.AddTransport(ct, transport.PacketSourceMQTT)
+	for policy, want := range map[string]*float64{"none": nil, "share": &shared, "prefs": &lat} {
+		if got := n.ExecuteCLI("set advert.loc " + policy); got != "OK" {
+			t.Fatalf("set advert.loc %s = %q", policy, got)
+		}
+		n.ExecuteCLI("advert")
+		var adv *codec.AdvertPayload
+		for _, p := range ct.sent {
+			if p.PayloadType() == codec.PayloadTypeAdvert {
+				adv, _ = codec.ParseAdvertPayload(p.Payload)
+			}
+		}
+		if adv == nil || (adv.AppData.Lat == nil) != (want == nil) || (want != nil && *adv.AppData.Lat != *want) {
+			t.Errorf("advert under %s = %+v, want lat %v", policy, adv.AppData, want)
+		}
 	}
 }

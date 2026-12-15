@@ -91,6 +91,22 @@ contain breaking changes; those are called out explicitly below.
 
 ### Added
 
+- **`region load` and `region def`** on the repeater and room server, as in
+  firmware. `region load` reads an indented region tree, one region per line,
+  until a blank line replaces the map with it. While it runs, every CLI line
+  goes to the loader untouched. `region def` defines a chain of regions on one
+  line. `RegionMap.StartLoad`, `cli.RegionLoadCommand` and
+  `cli.Dispatcher.Capture` back them.
+- **`advert.loc`** on the repeater and room server picks the location adverts
+  carry: `none`, `share` (the live position from the new
+  `RepeaterConfig.CurrentLocation` or `RoomConfig.CurrentLocation`, or 0,0
+  without one, as on a board with no GPS) or `prefs` (the configured lat and
+  lon, the default). `advert.SelfAdvertConfig` gains `Location` and
+  `CurrentLocation`, and `room.Server.AdvertLocation` reports the policy.
+- **`board`** replies with the new `RepeaterConfig.Model` or
+  `room.ServerConfig.Model`, default `meshcore-go`. `get bridge.type`,
+  `get pwrmgt.support` and `adc.multiplier` give firmware's replies for a board
+  without those features (`cli.HardwareKeys`).
 - `codec.ValidTxtMsgText` and `cli.EchoGuard`, the checks above, for roles
   built outside this module.
 - **Repeater read-only password** (firmware v1.19 `ro.password`).
@@ -205,6 +221,8 @@ contain breaking changes; those are called out explicitly below.
 
 ### Changed
 
+- **`region put` allows flood** on the region it creates or moves and replies
+  `OK - (flood allowed)`, as in firmware. Before, a new region denied flood.
 - **Flooded replies use the default region's scope** when the request's scope
   can't be determined. It takes precedence over `router.Config.DefaultReplyScope`,
   which still applies when no default region is set.

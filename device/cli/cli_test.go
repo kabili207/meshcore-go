@@ -201,3 +201,26 @@ func TestSplitReplyPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatcherCapture(t *testing.T) {
+	d := New()
+	d.Command("ping", func([]string) string { return "pong" })
+	var lines []string
+	d.Capture(func(line string) (string, bool) {
+		lines = append(lines, line)
+		return "", line == ""
+	})
+	if !d.Capturing() {
+		t.Fatal("Capturing = false after Capture")
+	}
+	d.Execute("  ping")
+	if got := d.Execute(""); got != "" || d.Capturing() {
+		t.Fatalf("blank line = %q, capturing %v", got, d.Capturing())
+	}
+	if len(lines) != 2 || lines[0] != "  ping" {
+		t.Errorf("captured %q, want the lines untrimmed", lines)
+	}
+	if got := d.Execute("ping"); got != "pong" {
+		t.Errorf("after capture: %q", got)
+	}
+}

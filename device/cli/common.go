@@ -304,6 +304,24 @@ func setClockReply(epoch uint32, set func(uint32) error) string {
 	return "OK - clock set: " + FormatClock(epoch)
 }
 
+// RegionLoadCommand starts "region load" on r's region map: d captures the
+// lines that follow, one region each, until a blank line replaces the map.
+// Like firmware, it replies with nothing until then.
+func RegionLoadCommand(d *Dispatcher, r *router.Router) string {
+	if r == nil || r.RegionMap() == nil {
+		return "Err - regions not enabled"
+	}
+	load := r.RegionMap().StartLoad()
+	d.Capture(func(line string) (string, bool) {
+		reply, done := load.Line(line)
+		if done {
+			r.RefreshDefaultScope()
+		}
+		return reply, done
+	})
+	return ""
+}
+
 // RegionCommand runs a "region ..." subcommand against r's region map, saving
 // through save (when non-nil) on "region save".
 func RegionCommand(r *router.Router, save func([]byte) error, args []string) string {

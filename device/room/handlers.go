@@ -193,13 +193,16 @@ func (s *Server) storePost(senderID core.MeshCoreID, message string) {
 
 // handleCLICommandEvent processes a CLI command and sends the reply via the event-based sender.
 func (s *Server) handleCLICommandEvent(reply event.ReplyContext, senderID core.MeshCoreID, cmd string, cmdTS uint32) {
-	prefix, cmd := cli.SplitReplyPrefix(cmd)
-
 	s.log.Debug("cli command",
 		"peer", senderID.String(),
 		"cmd", cmd)
 
-	replyText := s.executeCLI(cmdTS, cmd)
+	replyText, captured := s.captureCLI(cmdTS, cmd)
+	prefix := ""
+	if !captured {
+		prefix, cmd = cli.SplitReplyPrefix(cmd)
+		replyText = s.executeCLI(cmdTS, cmd)
+	}
 	if replyText == "" {
 		return
 	}

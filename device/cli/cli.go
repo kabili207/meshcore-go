@@ -133,6 +133,7 @@ type Dispatcher struct {
 	commands map[string]func(Call) string
 	fallback func(cmd string) string
 	afterSet func(key, value string)
+	capture  func(line string) (reply string, done bool)
 }
 
 // New creates an empty Dispatcher.
@@ -175,6 +176,17 @@ func (d *Dispatcher) AfterSet(fn func(key, value string)) *Dispatcher {
 	return d
 }
 
+// Capture hands every following command line to fn, untrimmed and ahead of
+// any other handling, until fn reports done. "region load" uses it.
+func (d *Dispatcher) Capture(fn func(line string) (reply string, done bool)) {
+	d.capture = fn
+}
+
+// Capturing reports whether a Capture is active. Callers that rewrite a line
+// before ExecuteFrom, such as stripping a reply prefix, should pass it
+// unchanged while this is true.
+func (d *Dispatcher) Capturing() bool { return d.capture != nil }
+
 // HasKey reports whether a config key is registered.
 func (d *Dispatcher) HasKey(name string) bool {
 	_, ok := d.keys[name]
@@ -196,6 +208,13 @@ func (d *Dispatcher) Execute(cmd string) string {
 // ExecuteFrom runs a command line received with the given sender timestamp
 // (0 for the local console) and returns the reply text.
 func (d *Dispatcher) ExecuteFrom(senderTimestamp uint32, cmd string) string {
+	if d.capture != nil {
+		reply, done := d.capture(cmd)
+		if done {
+			d.capture = nil
+		}
+		return reply
+	}
 	cmd = strings.TrimLeft(cmd, " ")
 	word, rest, _ := strings.Cut(cmd, " ")
 	if word == "" {

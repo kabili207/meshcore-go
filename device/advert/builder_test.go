@@ -215,3 +215,53 @@ func TestBuildSelfAdvert_RoundTrip(t *testing.T) {
 		t.Errorf("name = %q, want %q", advert.AppData.Name, "RoundTrip")
 	}
 }
+
+func TestBuildSelfAdvertLocationPolicy(t *testing.T) {
+	lat, lon := 45.5, -122.6
+	location := func(t *testing.T, cfg *SelfAdvertConfig) (lat, lon *float64) {
+		t.Helper()
+		pkt, err := BuildSelfAdvert(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !crypto.VerifyAdvertPayload(pkt.Payload) {
+			t.Error("advert signature does not cover the advertised app data")
+		}
+		adv, err := codec.ParseAdvertPayload(pkt.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return adv.AppData.Lat, adv.AppData.Lon
+	}
+	tests := []struct {
+		name    string
+		policy  LocationPolicy
+		current func() (float64, float64)
+		want    bool
+		wantLat float64
+		wantLon float64
+	}{
+		{"none", LocationNone, nil, false, 0, 0},
+		{"prefs", LocationPrefs, nil, true, lat, lon},
+		{"share without a position", LocationShare, nil, true, 0, 0},
+		{"share", LocationShare, func() (float64, float64) { return 1.5, 2.5 }, true, 1.5, 2.5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, _ := makeSelfAdvertConfig(t, "Node", codec.NodeTypeRepeater)
+			cfg.AppData.Lat, cfg.AppData.Lon = &lat, &lon
+			cfg.Location = func() LocationPolicy { return tt.policy }
+			cfg.CurrentLocation = tt.current
+			gotLat, gotLon := location(t, cfg)
+			if (gotLat != nil) != tt.want {
+				t.Fatalf("location present = %v, want %v", gotLat != nil, tt.want)
+			}
+			if tt.want && (*gotLat != tt.wantLat || *gotLon != tt.wantLon) {
+				t.Errorf("location = %v,%v, want %v,%v", *gotLat, *gotLon, tt.wantLat, tt.wantLon)
+			}
+			if *cfg.AppData.Lat != lat || *cfg.AppData.Lon != lon {
+				t.Error("the policy changed the configured location")
+			}
+		})
+	}
+}

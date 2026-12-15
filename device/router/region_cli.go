@@ -14,7 +14,8 @@ import (
 // which case "region save" reports it is unsupported. "region default" also
 // saves, as in firmware. All other subcommands mutate the in-memory map directly.
 //
-// The firmware's stateful "region load" bulk-import session is not supported.
+// "region load" spans several commands, so it is started with StartLoad
+// instead.
 //
 // This is not internally synchronized; see the RegionMap concurrency note.
 func (m *RegionMap) HandleCLICommand(args []string, save func() error) string {
@@ -114,10 +115,15 @@ func (m *RegionMap) HandleCLICommand(args []string, save func() error) string {
 		if parent == nil {
 			return "Err - unknown parent"
 		}
-		if m.PutRegion(args[1], parent.ID, 0) == nil {
+		region := m.PutRegion(args[1], parent.ID, 0)
+		if region == nil {
 			return "Err - unable to put"
 		}
-		return "OK"
+		region.Flags = 0
+		return "OK - (flood allowed)"
+
+	case "def":
+		return m.defineRegions(args[1:])
 
 	case "remove":
 		if len(args) < 2 {

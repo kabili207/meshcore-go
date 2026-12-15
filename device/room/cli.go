@@ -1,6 +1,7 @@
 package room
 
 import (
+	"cmp"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kabili207/meshcore-go/device/acl"
+	"github.com/kabili207/meshcore-go/device/advert"
 	"github.com/kabili207/meshcore-go/device/cli"
 	"github.com/kabili207/meshcore-go/device/router"
 )
@@ -16,6 +18,9 @@ import (
 // timestamp (0 from the local console), and returns the reply text. Returns ""
 // for no reply.
 func (s *Server) executeCLI(senderTimestamp uint32, cmd string) string {
+	if reply, ok := s.captureCLI(senderTimestamp, cmd); ok {
+		return reply
+	}
 	cmd = strings.TrimLeft(cmd, " ")
 	// Firmware v1.18 intercepts just this form; "set repeat off" and
 	// "get repeat" still reach the repeat key.
@@ -36,6 +41,16 @@ func (s *Server) executeCLI(senderTimestamp uint32, cmd string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.cli.ExecuteFrom(senderTimestamp, cmd)
+}
+
+// captureCLI feeds cmd, untouched, to an active capture such as "region load".
+func (s *Server) captureCLI(senderTimestamp uint32, cmd string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.cli.Capturing() {
+		return "", false
+	}
+	return s.cli.ExecuteFrom(senderTimestamp, cmd), true
 }
 
 // errRepeatDeprecated is firmware's refusal to turn on repeat for a room server.
@@ -82,6 +97,9 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 
 	// --- Config keys ---
 	cli.IdentityKeys(d, s.cfg.AppData)
+	cli.HardwareKeys(d)
+	d.Key("advert.loc", cli.AdvertLocKey(s.AdvertLocation,
+		func(p advert.LocationPolicy) { s.advertLoc.Store(uint32(p)) }))
 	if r := s.cfg.Router; r != nil {
 		cli.RouterKeys(d, r)
 		s.radioPartKeys(d, r)
@@ -161,10 +179,14 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 	// Firmware matches "ver" as a 3-char prefix, so "ver" and "version" both hit
 	// the same handler. Register both explicitly since our dispatcher matches the
 	// full command word.
+	d.Command("board", func([]string) string { return cmp.Or(s.cfg.Model, "meshcore-go") })
 	d.Command("ver", func([]string) string { return s.cliVer() })
 	d.Command("version", func([]string) string { return s.cliVer() })
 	d.Command("setperm", func(args []string) string { return s.cliSetPerm(args) })
 	d.Command("region", func(args []string) string {
+		if len(args) > 0 && args[0] == "load" {
+			return cli.RegionLoadCommand(d, s.cfg.Router)
+		}
 		return cli.RegionCommand(s.cfg.Router, s.cfg.OnRegionsChanged, args)
 	})
 	serialOnly := func(name string, fn func() string) {
