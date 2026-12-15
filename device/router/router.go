@@ -214,6 +214,7 @@ type settings struct {
 	MaxAdvertFloodHops   int
 	ForwardPackets       bool
 	RegionMap            *RegionMap
+	RegionNoForwardGate  bool
 	DefaultScope         TransportKey // derived from RegionMap, see RefreshDefaultScope
 	AirtimeFactor        float64
 }
@@ -538,6 +539,13 @@ func (r *Router) SetRegionMap(rm *RegionMap) {
 	})
 }
 
+// SetRegionGatesForward sets whether the region map limits flood forwarding,
+// which it does by default. Firmware's room server keeps a region map for
+// scopes but forwards regardless of it.
+func (r *Router) SetRegionGatesForward(enabled bool) {
+	r.updateSettings(func(s *settings) { s.RegionNoForwardGate = !enabled })
+}
+
 // RegionMap returns the configured region policy, or nil.
 func (r *Router) RegionMap() *RegionMap {
 	return r.settings().RegionMap
@@ -644,7 +652,7 @@ func (r *Router) handlePacket(pkt *codec.Packet, src transport.PacketSource, ack
 	// Gate 3: TRACE, which firmware handles only when direct. Its Path[] holds
 	// SNR values, and its dedup hash includes PathLen, so each hop is distinct.
 	if pkt.PayloadType() == codec.PayloadTypeTrace {
-		if pkt.IsDirect() && !r.seen(pkt) {
+		if pkt.IsDirect() {
 			r.handleTrace(pkt, src)
 		}
 		return
@@ -830,27 +838,23 @@ func (r *Router) forwardAck(pkt *codec.Packet, delay time.Duration) {
 		return
 	}
 
+	// Firmware builds fresh packets with createAck, so transport codes are
+	// dropped and the route is plain DIRECT.
 	ackPkt := &codec.Packet{
-		Header:       pkt.Header,
+		Header:       (codec.PayloadTypeAck << codec.PHTypeShift) | codec.RouteTypeDirect,
 		PathLen:      pkt.PathLen,
 		PathHashSize: pkt.PathHashSize,
-		Path:         make([]byte, len(pkt.Path)),
-		Payload:      make([]byte, len(pkt.Payload)),
+		Path:         append([]byte(nil), pkt.Path...),
+		Payload:      append([]byte(nil), pkt.Payload...),
 	}
-	if pkt.HasTransportCodes() {
-		ackPkt.TransportCodes = pkt.TransportCodes
-	}
-	copy(ackPkt.Path, pkt.Path)
-	copy(ackPkt.Payload, pkt.Payload)
 
 	for extra := r.settings().ExtraAckTransmits; extra > 0; extra-- {
 		mp := &codec.Packet{
-			Header:         (pkt.PayloadVersion() << codec.PHVerShift) | (codec.PayloadTypeMultipart << codec.PHTypeShift) | pkt.RouteType(),
-			TransportCodes: ackPkt.TransportCodes,
-			PathLen:        pkt.PathLen,
-			PathHashSize:   pkt.PathHashSize,
-			Path:           append([]byte(nil), pkt.Path...),
-			Payload:        codec.BuildMultipartPayload(uint8(extra), codec.PayloadTypeAck, pkt.Payload),
+			Header:       (codec.PayloadTypeMultipart << codec.PHTypeShift) | codec.RouteTypeDirect,
+			PathLen:      pkt.PathLen,
+			PathHashSize: pkt.PathHashSize,
+			Path:         append([]byte(nil), pkt.Path...),
+			Payload:      codec.BuildMultipartPayload(uint8(extra), codec.PayloadTypeAck, pkt.Payload),
 		}
 		r.enqueue(mp, PriorityDirect, delay, 0, true)
 		delay += MultiAckSpacing
@@ -908,7 +912,7 @@ func (r *Router) routeFloodForward(pkt *codec.Packet, src transport.PacketSource
 	}
 
 	// Region policy: drop floods the RegionMap does not permit forwarding.
-	if !regionAllowsFlood(set.RegionMap, pkt) {
+	if !set.RegionNoForwardGate && !regionAllowsFlood(set.RegionMap, pkt) {
 		return
 	}
 
@@ -1005,7 +1009,7 @@ func (r *Router) SendFlood(pkt *codec.Packet) {
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentFlood.Add(1)
-	r.enqueue(pkt, PriorityFloodData, 0, 0, true)
+	r.enqueue(pkt, floodPriority(pkt), 0, 0, true)
 }
 
 // SendRaw queues a packet exactly as given, with no route, path or dedup
@@ -1059,20 +1063,20 @@ func (r *Router) SendScope() TransportKey {
 // user-originated flood traffic (messages, ACKs, path returns, responses)
 // through the home-region scope. Adverts remain unscoped.
 func (r *Router) SendFloodScoped(pkt *codec.Packet) {
-	r.sendScopedFlood(pkt, PriorityFloodData, 0)
+	r.sendScopedFlood(pkt, 0)
 }
 
 // SendFloodScopedDelayed is SendFloodScoped with the packet held in the send
 // queue for delay first. See SendDirectDelayed.
 func (r *Router) SendFloodScopedDelayed(pkt *codec.Packet, delay time.Duration) {
-	r.sendScopedFlood(pkt, PriorityFloodData, delay)
+	r.sendScopedFlood(pkt, delay)
 }
 
 // SendFloodPathScoped is the scoped counterpart of SendFloodPath: a PATH packet
 // sent at PriorityFloodPath after PathSendDelay, scoped to the send scope when
 // one is set.
 func (r *Router) SendFloodPathScoped(pkt *codec.Packet) {
-	r.sendScopedFlood(pkt, PriorityFloodPath, PathSendDelay)
+	r.sendScopedFlood(pkt, PathSendDelay)
 }
 
 // SendFloodWithKey floods a packet scoped to an already-resolved key, for
@@ -1085,7 +1089,7 @@ func (r *Router) SendFloodWithKey(pkt *codec.Packet, key [16]byte) {
 // SendFloodWithKeyDelayed is SendFloodWithKey with the packet held in the send
 // queue for delay first. See SendDirectDelayed.
 func (r *Router) SendFloodWithKeyDelayed(pkt *codec.Packet, key [16]byte, delay time.Duration) {
-	r.sendFloodWithScope(pkt, TransportKey(key), PriorityFloodData, delay, 0)
+	r.sendFloodWithScope(pkt, TransportKey(key), delay, 0)
 }
 
 // SendFloodPathWithKey is the PATH counterpart of SendFloodWithKey.
@@ -1096,7 +1100,7 @@ func (r *Router) SendFloodPathWithKey(pkt *codec.Packet, key [16]byte) {
 // SendFloodPathWithKeyDelayed is SendFloodPathWithKey with the caller choosing
 // the delay instead of PathSendDelay.
 func (r *Router) SendFloodPathWithKeyDelayed(pkt *codec.Packet, key [16]byte, delay time.Duration) {
-	r.sendFloodWithScope(pkt, TransportKey(key), PriorityFloodPath, delay, 0)
+	r.sendFloodWithScope(pkt, TransportKey(key), delay, 0)
 }
 
 // sendScopedFlood is the shared implementation for the scoped flood senders.
@@ -1104,8 +1108,8 @@ func (r *Router) SendFloodPathWithKeyDelayed(pkt *codec.Packet, key [16]byte, de
 // set it produces a RouteTypeTransportFlood packet whose transport_codes[0] is
 // the scope's code for this packet and transport_codes[1] is 0 (matching the
 // firmware, which reserves [1] as the reply-region hint, currently unused).
-func (r *Router) sendScopedFlood(pkt *codec.Packet, priority uint8, delay time.Duration) {
-	r.sendFloodWithScope(pkt, r.floodScope(), priority, delay, 0)
+func (r *Router) sendScopedFlood(pkt *codec.Packet, delay time.Duration) {
+	r.sendFloodWithScope(pkt, r.floodScope(), delay, 0)
 }
 
 // floodScope is the scope of this node's own scoped floods: the SendScope
@@ -1124,14 +1128,29 @@ func (r *Router) floodScope() TransportKey {
 // request it answers, as firmware's sendFloodReply does, so it can travel the
 // way the request came. A hashSize of 0 uses this node's own path hash mode.
 func (r *Router) SendFloodReply(pkt *codec.Packet, key [16]byte, hashSize uint8, delay time.Duration) {
-	priority := uint8(PriorityFloodData)
-	if pkt.PayloadType() == codec.PayloadTypePath {
-		priority = PriorityFloodPath
-	}
-	r.sendFloodWithScope(pkt, TransportKey(key), priority, delay, hashSize)
+	r.sendFloodWithScope(pkt, TransportKey(key), delay, hashSize)
 }
 
-func (r *Router) sendFloodWithScope(pkt *codec.Packet, scope TransportKey, priority uint8, delay time.Duration, hashSize uint8) {
+// floodPriority is firmware's sendFlood priority: PATH 2, ADVERT 3, else 1.
+func floodPriority(pkt *codec.Packet) uint8 {
+	switch pkt.PayloadType() {
+	case codec.PayloadTypePath:
+		return PriorityFloodPath
+	case codec.PayloadTypeAdvert:
+		return PriorityFloodAdvert
+	}
+	return PriorityFloodData
+}
+
+// directPriority is firmware's sendDirect priority: PATH 1, else 0.
+func directPriority(pkt *codec.Packet) uint8 {
+	if pkt.PayloadType() == codec.PayloadTypePath {
+		return PriorityDirect + 1
+	}
+	return PriorityDirect
+}
+
+func (r *Router) sendFloodWithScope(pkt *codec.Packet, scope TransportKey, delay time.Duration, hashSize uint8) {
 	scoped := !scope.IsNull()
 
 	routeType := uint8(codec.RouteTypeFlood)
@@ -1158,7 +1177,7 @@ func (r *Router) sendFloodWithScope(pkt *codec.Packet, scope TransportKey, prior
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentFlood.Add(1)
-	r.enqueue(pkt, priority, delay, 0, true)
+	r.enqueue(pkt, floodPriority(pkt), delay, 0, true)
 }
 
 // SendFloodAsRelay floods a packet as though this node had already relayed it
@@ -1210,7 +1229,7 @@ func (r *Router) sendFloodAsRelay(pkt *codec.Packet, scope TransportKey) {
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentFlood.Add(1)
-	r.enqueue(pkt, PriorityFloodData, 0, 0, true)
+	r.enqueue(pkt, floodPriority(pkt), 0, 0, true)
 }
 
 // SendDirect prepares and sends a packet in direct routing mode.
@@ -1240,7 +1259,7 @@ func (r *Router) SendDirectDelayed(pkt *codec.Packet, path []byte, delay time.Du
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentDirect.Add(1)
-	r.enqueue(pkt, PriorityDirect, delay, 0, true)
+	r.enqueue(pkt, directPriority(pkt), delay, 0, true)
 }
 
 // SendDirectPath sends pkt along a stored path, given in the form contacts and
@@ -1268,7 +1287,7 @@ func (r *Router) SendDirectPath(pkt *codec.Packet, pathLen uint8, path []byte, d
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentDirect.Add(1)
-	r.enqueue(pkt, PriorityDirect, delay, 0, true)
+	r.enqueue(pkt, directPriority(pkt), delay, 0, true)
 }
 
 // SendFloodPath prepares and sends a PATH packet in flood mode with a delay.
@@ -1286,7 +1305,7 @@ func (r *Router) SendFloodPath(pkt *codec.Packet) {
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentFlood.Add(1)
-	r.enqueue(pkt, PriorityFloodPath, PathSendDelay, 0, true)
+	r.enqueue(pkt, floodPriority(pkt), PathSendDelay, 0, true)
 }
 
 // SendZeroHop prepares and sends a packet as a zero-hop direct packet.

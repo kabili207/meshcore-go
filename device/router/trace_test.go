@@ -342,3 +342,19 @@ func TestHandleTrace_TruncatedHash(t *testing.T) {
 		})
 	}
 }
+
+// Firmware deduplicates only a TRACE it relays, so a completed one reaches the
+// app every time it arrives.
+func TestHandleTrace_CompleteNotDeduped(t *testing.T) {
+	r := New(Config{SelfID: traceID(0xCC), ForwardPackets: true})
+	r.AddTransport(newMockTransport(), transport.PacketSourceMQTT)
+	calls := 0
+	r.SetPacketHandler(func(*codec.Packet, transport.PacketSource) { calls++ })
+
+	pkt := makeTracePacket([]byte{0xAA, 0xBB}, 0x00, 2, []byte{20, 30}, 0)
+	r.HandlePacket(pkt, transport.PacketSourceSerial)
+	r.HandlePacket(pkt, transport.PacketSourceSerial)
+	if calls != 2 {
+		t.Errorf("app saw the completed trace %d times, want 2", calls)
+	}
+}

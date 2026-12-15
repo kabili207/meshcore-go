@@ -337,3 +337,17 @@ func TestRegionMapAllowsUnscopedWhenWildcardPermits(t *testing.T) {
 func nthName(i int) string {
 	return "#r" + string(rune('a'+i%26)) + string(rune('0'+i/26))
 }
+
+func TestRegionGatesForwardOff(t *testing.T) {
+	rm := NewRegionMap(nil)
+	rm.Wildcard().Flags = RegionDenyFlood
+	mt := newMockTransport()
+	r := New(Config{SelfID: selfID(0xAA), ForwardPackets: true, RegionMap: rm})
+	r.AddTransport(mt, transport.PacketSourceMQTT)
+	r.SetRegionGatesForward(false)
+
+	r.HandlePacket(makeFloodPacket(codec.PayloadTypeTxtMsg, []byte{0x05}), transport.PacketSourceSerial)
+	if mt.sentCount() != 1 {
+		t.Errorf("sent %d, want the flood forwarded despite the wildcard deny", mt.sentCount())
+	}
+}

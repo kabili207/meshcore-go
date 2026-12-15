@@ -91,6 +91,19 @@ func TestDirectForwardDelayed(t *testing.T) {
 	}
 }
 
+func TestTraceForwardDelayed(t *testing.T) {
+	r, mt := startedRouter(t, Config{DirectTxDelayFactor: 0.3}, 60)
+
+	start := time.Now()
+	r.HandlePacket(makeTracePacket([]byte{0xAA, 0xBB}, 0x00, 0, nil, 10), transport.PacketSourceSerial)
+	if mt.sentCount() != 0 {
+		t.Fatal("TRACE relayed without a delay")
+	}
+	if got := waitSent(t, mt, start, 1); got < 60*time.Millisecond {
+		t.Errorf("TRACE relayed after %v, want at least 60ms", got)
+	}
+}
+
 // A forwarded direct ACK waits the direct delay, then sends the extra
 // multipart copies 300ms apart, and the ACK itself last (Mesh.cpp
 // routeDirectRecvAcks).

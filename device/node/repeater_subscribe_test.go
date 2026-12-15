@@ -161,6 +161,20 @@ func TestRepeaterSubscribe_Refused(t *testing.T) {
 			t.Fatalf("reply = % x, want a zero timeout", resp)
 		}
 	})
+	t.Run("no telemetry provider", func(t *testing.T) {
+		n, ct, client, _ := newSubRepeater(t)
+		n.cfg.Telemetry = nil
+		resp := request(t, n, ct, client, 200, codec.ReqTypeSubscribe, subscribeData(1, 60, tempDelta))
+		if resp == nil || binary.LittleEndian.Uint32(resp[4:8]) != 0 {
+			t.Fatalf("reply = % x, want a zero timeout", resp)
+		}
+		if len(n.subs) != 0 {
+			t.Error("subscription stored without a provider")
+		}
+		if request(t, n, ct, client, 201, codec.ReqTypeUnsubscribe, nil) == nil {
+			t.Error("expected an unsubscribe reply")
+		}
+	})
 	t.Run("guest", func(t *testing.T) {
 		n, ct, _, _ := newSubRepeater(t)
 		guest, _ := crypto.GenerateKeyPair()

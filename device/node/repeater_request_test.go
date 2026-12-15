@@ -9,6 +9,7 @@ import (
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
 	"github.com/kabili207/meshcore-go/device/acl"
+	"github.com/kabili207/meshcore-go/device/cli"
 	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/transport"
 )
@@ -169,5 +170,24 @@ func TestRepeaterBuildStats_SaturatesDups(t *testing.T) {
 	s := n.buildStats()
 	if s.NFloodDups != 0xFFFF || s.NDirectDups != 65534 {
 		t.Errorf("dups = flood %d, direct %d; want 65535, 65534", s.NFloodDups, s.NDirectDups)
+	}
+}
+
+// Firmware answers GET_OWNER_INFO for any client, guests included, and reports
+// version level 2 at login so apps know to ask.
+func TestRepeaterRequest_OwnerInfo(t *testing.T) {
+	n, ct := newTestRepeater(t, "adminpw", "guestpw")
+	n.cfg.OwnerInfo = "op"
+	client, _ := crypto.GenerateKeyPair()
+	n.base.processPacket(buildRepeaterLogin(t, n, client, 100, "guestpw"), transport.PacketSourceMQTT)
+	if login := decryptRepeaterResponse(t, n, client, lastResponse(ct)); login[12] != 2 {
+		t.Errorf("login version level = %d, want 2", login[12])
+	}
+
+	n.base.processPacket(buildRepeaterReq(t, n, client, 200, codec.ReqTypeGetOwnerInfo, nil), transport.PacketSourceMQTT)
+	pt := decryptRepeaterResponse(t, n, client, lastResponse(ct))
+	want := cli.FirmwareVersion + "\n" + n.appData.Name + "\nop"
+	if binary.LittleEndian.Uint32(pt) != 200 || codec.CString(pt[4:]) != want {
+		t.Errorf("owner info = %q, want %q", codec.CString(pt[4:]), want)
 	}
 }

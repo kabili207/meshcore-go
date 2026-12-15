@@ -47,11 +47,13 @@ func (r *Router) handleTrace(pkt *codec.Packet, src transport.PacketSource) {
 		return
 	}
 
-	if !r.settings().ForwardPackets {
+	// Like firmware, only a TRACE we would relay is deduplicated, so one that
+	// ends here reaches the app every time.
+	set := r.settings()
+	if !set.ForwardPackets || r.seen(pkt) {
 		return
 	}
 
-	// Clone, append our SNR to the path, and forward
 	fwd := pkt.Clone()
 
 	if int(fwd.PathLen) >= len(fwd.Path) {
@@ -61,9 +63,5 @@ func (r *Router) handleTrace(pkt *codec.Packet, src transport.PacketSource) {
 	}
 	fwd.PathLen++
 
-	// Mark the forwarded packet as seen (TRACE dedup includes PathLen in
-	// the hash, so the forwarded packet has a different hash than the received one)
-	r.dedup.MarkSeen(fwd)
-
-	r.enqueue(fwd, PriorityTrace, 0, src, false)
+	r.enqueue(fwd, PriorityTrace, r.retransmitDelay(fwd, set.Radio, set.DirectTxDelayFactor), src, false)
 }

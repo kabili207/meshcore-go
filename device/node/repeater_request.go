@@ -8,6 +8,7 @@ import (
 	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/device/acl"
+	"github.com/kabili207/meshcore-go/device/cli"
 	"github.com/kabili207/meshcore-go/device/event"
 	"github.com/kabili207/meshcore-go/device/telemetry"
 )
@@ -53,6 +54,8 @@ func (n *RepeaterNode) handleRequest(evt *event.RequestReceived) {
 		replied = n.handleSubscribe(evt, client)
 	case codec.ReqTypeUnsubscribe:
 		replied = n.handleUnsubscribe(evt, client)
+	case codec.ReqTypeGetOwnerInfo:
+		replied = n.sendOwnerInfo(evt.Reply, evt.From, evt.Tag)
 	default:
 		n.log.Debug("unhandled repeater request", "type", evt.RequestType, "peer", evt.From.String())
 	}
@@ -70,6 +73,17 @@ func (n *RepeaterNode) sendStatus(reply event.ReplyContext, to core.MeshCoreID, 
 	copy(resp[4:], stats.MarshalBinary())
 	if err := n.base.SendReply(reply, to, codec.PayloadTypeResponse, resp); err != nil {
 		n.log.Warn("failed to send status", "error", err)
+	}
+	return true
+}
+
+// sendOwnerInfo replies to REQ_TYPE_GET_OWNER_INFO, open to any client, with
+// "<version>\n<name>\n<owner info>".
+func (n *RepeaterNode) sendOwnerInfo(reply event.ReplyContext, to core.MeshCoreID, tag uint32) bool {
+	resp := binary.LittleEndian.AppendUint32(nil, tag)
+	resp = append(resp, cli.FirmwareVersion+"\n"+n.appData.Name+"\n"+n.cfg.OwnerInfo...)
+	if err := n.base.SendReply(reply, to, codec.PayloadTypeResponse, resp); err != nil {
+		n.log.Warn("failed to send owner info", "error", err)
 	}
 	return true
 }
@@ -94,9 +108,6 @@ func (n *RepeaterNode) buildStats() RepeaterStats {
 // sendTelemetry replies to REQ_TYPE_GET_TELEMETRY with a tag-prefixed CayenneLPP
 // buffer from the configured provider. Guests are limited to base telemetry.
 func (n *RepeaterNode) sendTelemetry(reply event.ReplyContext, to core.MeshCoreID, tag uint32, reqData []byte, client *acl.Client) bool {
-	if n.cfg.Telemetry == nil {
-		return false
-	}
 	body := telemetry.Encode(n.cfg.Telemetry, reqData, client.Permissions)
 	resp := make([]byte, 4+len(body))
 	binary.LittleEndian.PutUint32(resp[0:4], tag)

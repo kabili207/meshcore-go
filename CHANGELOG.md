@@ -115,7 +115,7 @@ contain breaking changes; those are called out explicitly below.
   goes direct when a path is known, otherwise flooded in the region the
   subscribe arrived in, or the `region default` region. `REQ_TYPE_UNSUBSCRIBE`
   (0x09) ends it, as does a new ACL entry for the client. Without a
-  `Telemetry` provider both requests are ignored, like `GET_TELEMETRY`.
+  `Telemetry` provider a subscribe is refused with a zero timeout.
 - `codec.ReqTypeSubscribe` and `ReqTypeUnsubscribe`, `telemetry.Changed` (the
   min-delta check), `event.RequestReceived.RegionID`, `Router.RequestRegion`,
   and `Router.WithReceiveLock`, which the push loop runs under so it doesn't
@@ -149,6 +149,18 @@ contain breaking changes; those are called out explicitly below.
 - **Room server `ro.password`**, with `room.ServerConfig.ReadOnlyPassword`
   behind it. As in firmware's room server it is not used at login; it only
   has to differ from the admin and room passwords.
+- **Repeater `GET_OWNER_INFO`** (request type 0x07). Any logged-in client
+  can ask for it, and the reply is the firmware version, node name and
+  `owner.info`, one per line. The repeater's login response now reports
+  version level 2, which tells apps the request is supported.
+- **Discover requests honor `since`.** A repeater answers a node discover
+  request only if its last `region save` is at or after the request's
+  `since` time, as in firmware. `RepeaterNode.DiscoveryModTime` reports that
+  time for an `OnRegionsChanged` hook to save, and
+  `RepeaterConfig.DiscoveryModTime` restores it.
+- `router.Router.SetRegionGatesForward`, which `RoomNode` turns off: as in
+  firmware's room server, a room keeps its region map for scopes but forwards
+  floods whatever the map says.
 
 ### Changed
 
@@ -261,6 +273,29 @@ contain breaking changes; those are called out explicitly below.
   failure count.
 - **A flooded keep-alive is ignored by the room server**, as in firmware. A
   direct one updates the sync point even when no path is known to answer it.
+- **Telemetry and status requests are always answered**, as firmware always
+  answers them. With no `Telemetry` provider the repeater and room server send
+  empty telemetry, where before they sent nothing. A room server with a
+  `Router` and no `Stats` uses a `DefaultStatsProvider`, which also counts
+  posts when `PostCounter` is unset. A repeater unsubscribe is answered with
+  or without a provider.
+- **TRACE relaying follows firmware.** A relayed TRACE waits the direct relay
+  delay instead of going out at once. Only a TRACE this node relays is
+  deduplicated, so one that ends here reaches the app each time it arrives.
+  The dedup hash covers `path_len` as two bytes, as firmware's `uint16_t` does.
+- **A relayed direct ACK is a fresh packet**, as firmware's `createAck` makes
+  it: plain DIRECT, with no transport codes. Before, Go kept the incoming
+  header and codes.
+- **Send priorities depend on the packet type.** Floods go out at 2 for PATH,
+  3 for ADVERT and 1 for the rest, and direct sends at 1 for PATH and 0 for
+  the rest, as firmware's `sendFlood` and `sendDirect` do. Before, every flood
+  sender used a fixed priority, so adverts could crowd out data.
+- **`codec.ParsePathContent` masks the extra type to its low 4 bits**, as
+  firmware does; the upper bits are reserved.
+- **A PATH reply too long for firmware is not sent.** When the path plus the
+  reply exceed firmware's 166-byte `MAX_COMBINED_PATH`, `SendReply` returns an
+  error and sends nothing, as firmware's `createPathReturn` does.
+
 ### Deprecated
 
 - **`router.Config.DefaultReplyScope`.** It stood in for firmware's

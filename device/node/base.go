@@ -305,6 +305,10 @@ func (b *BaseNode) sendEncryptedResponse(reply event.ReplyContext, to core.MeshC
 // sendPathReturn wraps a response in a PATH packet with the reversed flood
 // path, matching firmware's createPathReturn() behavior.
 func (b *BaseNode) sendPathReturn(reply event.ReplyContext, to core.MeshCoreID, extraType uint8, plaintext []byte) error {
+	// Firmware's MAX_COMBINED_PATH check; when it fails, nothing is sent.
+	if len(reply.FloodPath)+len(plaintext)+5 > codec.MaxPacketPayload-2-crypto.CipherBlockSize {
+		return fmt.Errorf("path return too long: %d path bytes and %d extra", len(reply.FloodPath), len(plaintext))
+	}
 	hashSize := reply.PathHashSize
 	if hashSize == 0 {
 		hashSize = 1 // default to 1-byte hashes

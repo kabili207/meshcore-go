@@ -124,7 +124,12 @@ func (n *RepeaterNode) buildCLI() *cli.Dispatcher {
 	d.Command("stats-core", func([]string) string { return n.cliStatsCore() })
 	d.Command("stats-radio", func([]string) string { return "unsupported" })
 	d.Command("setperm", func(args []string) string { return n.cliSetPerm(args) })
-	d.Command("region", func(args []string) string { return cli.RegionCommand(r, n.cfg.OnRegionsChanged, args) })
+	d.Command("region", func(args []string) string {
+		if len(args) > 0 && args[0] == "save" {
+			n.discoveryMod.Store(n.base.Clock().GetCurrentTime())
+		}
+		return cli.RegionCommand(r, n.cfg.OnRegionsChanged, args)
+	})
 
 	if n.cfg.OnSettingChanged != nil {
 		d.AfterSet(n.cfg.OnSettingChanged)

@@ -1,6 +1,8 @@
 package dedupe
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"sync"
 	"testing"
@@ -173,6 +175,19 @@ func TestCalculatePacketHash_TraceIncludesPathLen(t *testing.T) {
 
 	if hash1 == hash2 {
 		t.Error("TRACE packets with different path_len should have different hashes")
+	}
+}
+
+// Firmware hashes TRACE's path_len as its little-endian uint16_t.
+func TestCalculatePacketHash_TracePathLenWidth(t *testing.T) {
+	pkt := &codec.Packet{
+		Header:  (codec.PayloadTypeTrace << codec.PHTypeShift) | codec.RouteTypeDirect,
+		PathLen: 3,
+		Payload: []byte{0x01, 0x02, 0x03},
+	}
+	sum := sha256.Sum256([]byte{codec.PayloadTypeTrace, 3, 0, 0x01, 0x02, 0x03})
+	if got := CalculatePacketHash(pkt); !bytes.Equal(got[:], sum[:PacketHashSize]) {
+		t.Errorf("hash = %x, want %x", got, sum[:PacketHashSize])
 	}
 }
 

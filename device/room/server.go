@@ -57,9 +57,9 @@ type ServerConfig struct {
 	Router     *router.Router
 	ACKTracker *ack.Tracker
 
-	// Optional providers for REQ responses. If nil, the corresponding
-	// request type returns no response (same as firmware when hardware
-	// is unavailable).
+	// Optional providers for REQ responses. With a Router, a nil Stats
+	// becomes a DefaultStatsProvider, which also fills a nil PostCounter.
+	// A nil Telemetry gives empty telemetry replies.
 	Stats     StatsProvider
 	Telemetry telemetry.Provider
 
@@ -247,6 +247,13 @@ func NewServer(cfg ServerConfig) *Server {
 		radio := strings.Join([]string{cfg.RadioFreq, cfg.RadioBW, cfg.RadioSF, cfg.RadioCR}, ",")
 		if freq, bw, sf, cr, ok := cli.ParseRadio(radio); ok {
 			cfg.Router.SetRadio(router.RadioParams{FrequencyMHz: freq, BandwidthKHz: bw, SpreadingFactor: sf, CodingRate: cr})
+		}
+		if cfg.Stats == nil {
+			stats := NewDefaultStatsProvider(cfg.Router)
+			cfg.Stats = stats
+			if cfg.PostCounter == nil {
+				cfg.PostCounter = stats
+			}
 		}
 	}
 	s := &Server{

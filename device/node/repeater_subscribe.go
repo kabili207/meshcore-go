@@ -42,11 +42,11 @@ type telemSub struct {
 }
 
 // handleSubscribe answers REQ_TYPE_SUBSCRIBE. The push scope is the region the
-// request arrived in, else the default region; with neither, or a bad min-deltas
-// length, the reply carries a zero timeout.
+// request arrived in, else the default region; with neither, no Telemetry
+// provider, or a bad min-deltas length, the reply carries a zero timeout.
 func (n *RepeaterNode) handleSubscribe(evt *event.RequestReceived, client *acl.Client) bool {
 	data := evt.RequestData
-	if n.cfg.Telemetry == nil || !client.CanRead() || len(data) < subscribeHeaderSize {
+	if !client.CanRead() || len(data) < subscribeHeaderSize {
 		return false
 	}
 
@@ -56,7 +56,7 @@ func (n *RepeaterNode) handleSubscribe(evt *event.RequestReceived, client *acl.C
 	timeout := binary.LittleEndian.Uint16(data[4:6])
 	deltasLen := int(data[7])
 	region := n.subscribeRegion(evt.RegionID)
-	if region != nil && deltasLen >= 3 && deltasLen <= telemetry.MaxMinDeltasLen &&
+	if n.cfg.Telemetry != nil && region != nil && deltasLen >= 3 && deltasLen <= telemetry.MaxMinDeltasLen &&
 		len(data) >= subscribeHeaderSize+deltasLen {
 		timeout = min(timeout, telemSubscribeMaxSecs)
 		n.subs[evt.From] = &telemSub{
@@ -93,7 +93,7 @@ func (n *RepeaterNode) subscribeRegion(requestRegionID uint16) *router.RegionEnt
 // handleUnsubscribe answers REQ_TYPE_UNSUBSCRIBE: [tag][8 zero bytes][2 random
 // bytes], the random bytes keeping the packet hash unique.
 func (n *RepeaterNode) handleUnsubscribe(evt *event.RequestReceived, client *acl.Client) bool {
-	if n.cfg.Telemetry == nil || !client.CanRead() {
+	if !client.CanRead() {
 		return false
 	}
 	delete(n.subs, evt.From)

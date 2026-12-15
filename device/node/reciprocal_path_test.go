@@ -85,8 +85,8 @@ func TestFloodedPathGetsReciprocal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(content.Path, floodPath) || content.ExtraType != pathExtraNone {
-		t.Errorf("reciprocal content = %x type %#x, want %x type %#x", content.Path, content.ExtraType, floodPath, pathExtraNone)
+	if extra := plain[1+len(floodPath)]; !bytes.Equal(content.Path, floodPath) || extra != pathExtraNone {
+		t.Errorf("reciprocal content = %x type %#x, want %x type %#x", content.Path, extra, floodPath, pathExtraNone)
 	}
 }
 

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"encoding/binary"
 	"testing"
 
@@ -79,7 +80,14 @@ func TestRepeaterTelemetry_NoProvider(t *testing.T) {
 	req := buildRepeaterReq(t, n, client, 202, codec.ReqTypeGetTelemetry, []byte{0x00, 0x00, 0x00, 0x00})
 	n.base.processPacket(req, transport.PacketSourceMQTT)
 
-	if got := countResponses(ct); got != before {
-		t.Errorf("responses = %d, want %d (no provider adds nothing)", got, before)
+	if got := countResponses(ct); got != before+1 {
+		t.Fatalf("responses = %d, want %d", got, before+1)
+	}
+	pt := decryptRepeaterResponse(t, n, client, lastResponse(ct))
+	if tag := binary.LittleEndian.Uint32(pt[0:4]); tag != 202 {
+		t.Errorf("tag = %d, want 202", tag)
+	}
+	if !bytes.Equal(pt[4:], make([]byte, len(pt)-4)) {
+		t.Errorf("body = %x, want empty telemetry", pt[4:])
 	}
 }

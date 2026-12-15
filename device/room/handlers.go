@@ -314,10 +314,6 @@ func (s *Server) handleGetStatusEvent(reply event.ReplyContext, tag uint32, send
 
 // handleGetTelemetryEvent handles GET_TELEMETRY using the event-based sender.
 func (s *Server) handleGetTelemetryEvent(reply event.ReplyContext, tag uint32, client *ClientInfo, senderID core.MeshCoreID, requestData []byte) {
-	if s.cfg.Telemetry == nil {
-		return
-	}
-
 	body := telemetry.Encode(s.cfg.Telemetry, requestData, client.Permissions)
 	resp := make([]byte, 4+len(body))
 	binary.LittleEndian.PutUint32(resp[0:4], tag)

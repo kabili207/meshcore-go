@@ -1048,11 +1048,13 @@ func TestHandlePacket_DirectAckSendToAll(t *testing.T) {
 	}
 }
 
-func TestHandlePacket_DirectAckPreservesTransportCodes(t *testing.T) {
+// Firmware relays an ACK as a fresh createAck packet: plain DIRECT, no codes.
+func TestHandlePacket_DirectAckDropsTransportCodes(t *testing.T) {
 	mt := newMockTransport()
 	r := New(Config{
-		SelfID:         selfID(0xAA),
-		ForwardPackets: true,
+		SelfID:            selfID(0xAA),
+		ForwardPackets:    true,
+		ExtraAckTransmits: 1,
 	})
 	r.AddTransport(mt, transport.PacketSourceMQTT)
 
@@ -1067,16 +1069,14 @@ func TestHandlePacket_DirectAckPreservesTransportCodes(t *testing.T) {
 
 	r.HandlePacket(pkt, transport.PacketSourceSerial)
 
-	if mt.sentCount() != 1 {
-		t.Fatalf("expected 1 packet sent, got %d", mt.sentCount())
+	sent := mt.sentPackets()
+	if len(sent) != 2 {
+		t.Fatalf("sent %d packets, want the multipart copy and the ACK", len(sent))
 	}
-
-	sent := mt.lastSent()
-	if !sent.HasTransportCodes() {
-		t.Error("forwarded ACK should preserve transport codes")
-	}
-	if sent.TransportCodes[0] != 0x1234 {
-		t.Errorf("transport code[0] = %04x, want 0x1234", sent.TransportCodes[0])
+	for _, p := range sent {
+		if p.RouteType() != codec.RouteTypeDirect || p.TransportCodes != [2]uint16{} {
+			t.Errorf("type %d sent with route %d codes %04x, want plain direct with none", p.PayloadType(), p.RouteType(), p.TransportCodes)
+		}
 	}
 }
 

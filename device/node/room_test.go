@@ -8,6 +8,7 @@ import (
 	"github.com/kabili207/meshcore-go/core/crypto"
 	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/device/room"
+	"github.com/kabili207/meshcore-go/device/router"
 	"github.com/kabili207/meshcore-go/transport"
 )
 
@@ -137,5 +138,22 @@ func TestNewRoom_RadioDefaults(t *testing.T) {
 	}
 	if got := srv.ExecuteCLI("password guestpw"); got != "Error: must differ from guest and ro passwords" {
 		t.Errorf("password clashing with ro = %q", got)
+	}
+}
+
+// Firmware's room server forwards floods whatever its region map says.
+func TestRoom_RegionMapDoesNotGateForwarding(t *testing.T) {
+	n := newTestRoom(t)
+	rm := router.NewRegionMap(nil)
+	rm.Wildcard().Flags = router.RegionDenyFlood
+	n.base.Router.SetRegionMap(rm)
+	n.base.Router.SetForwardPackets(true)
+	ct := &captureTransport{}
+	n.base.Router.AddTransport(ct, transport.PacketSourceMQTT)
+
+	pkt := codec.NewPacket(codec.PayloadTypeTxtMsg, codec.RouteTypeFlood, make([]byte, 20))
+	n.base.Router.HandlePacket(pkt, transport.PacketSourceSerial)
+	if len(ct.snapshot()) != 1 {
+		t.Errorf("sent %d packets, want the flood forwarded", len(ct.snapshot()))
 	}
 }

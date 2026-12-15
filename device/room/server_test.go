@@ -1100,13 +1100,24 @@ func TestRequest_GetStatus_NoProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	h.router.Counters().PacketsRecv.Store(7)
+
 	reqContent := codec.BuildRequestContent(300, codec.ReqTypeGetStats, nil)
 	pkt := h.buildAddressedPacket(t, clientKey, clientID, codec.PayloadTypeReq, reqContent)
 	h.dispatchPacket(t, pkt, transport.PacketSourceMQTT)
 
-	// No response should be sent when provider is nil
-	if h.transport.sentCount() != 0 {
-		t.Errorf("expected no response without stats provider, got %d packets", h.transport.sentCount())
+	if h.transport.sentCount() != 1 {
+		t.Fatalf("sent %d packets, want a status response", h.transport.sentCount())
+	}
+	pt := h.decryptResponse(t, clientKey, h.transport.lastPacket())
+	if len(pt) < 4+ServerStatsSize {
+		t.Fatalf("response len = %d, want >= %d", len(pt), 4+ServerStatsSize)
+	}
+	if recv := binary.LittleEndian.Uint32(pt[4+8 : 4+12]); recv != 7 {
+		t.Errorf("n_packets_recv = %d, want the router's 7", recv)
+	}
+	if any(h.server.cfg.PostCounter) != any(h.server.cfg.Stats) {
+		t.Error("PostCounter should be the default stats provider")
 	}
 }
 
@@ -1198,8 +1209,15 @@ func TestRequest_GetTelemetry_NoProvider(t *testing.T) {
 	pkt := h.buildAddressedPacket(t, clientKey, clientID, codec.PayloadTypeReq, reqContent)
 	h.dispatchPacket(t, pkt, transport.PacketSourceMQTT)
 
-	if h.transport.sentCount() != 0 {
-		t.Errorf("expected no response without telemetry provider, got %d packets", h.transport.sentCount())
+	if h.transport.sentCount() != 1 {
+		t.Fatalf("sent %d packets, want a telemetry response", h.transport.sentCount())
+	}
+	pt := h.decryptResponse(t, clientKey, h.transport.lastPacket())
+	if tag := binary.LittleEndian.Uint32(pt[0:4]); tag != 400 {
+		t.Errorf("tag = %d, want 400", tag)
+	}
+	if !bytes.Equal(pt[4:], make([]byte, len(pt)-4)) {
+		t.Errorf("body = %x, want empty telemetry", pt[4:])
 	}
 }
 

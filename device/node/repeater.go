@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kabili207/meshcore-go/core"
@@ -55,7 +56,8 @@ type RepeaterConfig struct {
 
 	// Telemetry, if set, answers GET_TELEMETRY requests by populating a CayenneLPP
 	// encoder, and is read every minute for clients subscribed with
-	// REQ_TYPE_SUBSCRIBE. Without it, telemetry requests are ignored.
+	// REQ_TYPE_SUBSCRIBE. Without it, telemetry replies are empty and
+	// subscriptions are refused.
 	Telemetry telemetry.Provider
 
 	// Version overrides the entire "ver" CLI reply verbatim. Leave it empty to
@@ -71,6 +73,10 @@ type RepeaterConfig struct {
 
 	// OnRegionsChanged, if set, persists the RegionMap after a "region" CLI edit.
 	OnRegionsChanged func(data []byte) error
+
+	// DiscoveryModTime restores the time of the last "region save", which
+	// RepeaterNode.DiscoveryModTime reports for saving.
+	DiscoveryModTime uint32
 
 	// OnSettingChanged, if set, is called after a successful CLI "set".
 	OnSettingChanged func(key, value string)
@@ -128,6 +134,7 @@ type RepeaterNode struct {
 	cli             *cli.Dispatcher
 	cliEcho         cli.EchoGuard
 	subs            map[core.MeshCoreID]*telemSub // guarded by the router's receive lock
+	discoveryMod    atomic.Uint32
 	appData         *codec.AdvertAppData
 	cfg             RepeaterConfig
 	startTime       time.Time
@@ -238,6 +245,7 @@ func NewRepeater(cfg RepeaterConfig) (*RepeaterNode, error) {
 		startTime:   time.Now(),
 		log:         logger.WithGroup("repeater"),
 	}
+	n.discoveryMod.Store(cfg.DiscoveryModTime)
 	n.cli = n.buildCLI()
 	n.syncPeers() // clients restored from ACLPersistence
 
@@ -281,6 +289,13 @@ func (n *RepeaterNode) ID() core.MeshCoreID { return n.base.ID() }
 // AdvertScheduler returns the advert scheduler for manual control.
 func (n *RepeaterNode) AdvertScheduler() *advert.Scheduler {
 	return n.advertSched
+}
+
+// DiscoveryModTime returns the time of the last "region save". A discover
+// request whose since field is later gets no answer. Save it from
+// OnRegionsChanged and restore it with RepeaterConfig.DiscoveryModTime.
+func (n *RepeaterNode) DiscoveryModTime() uint32 {
+	return n.discoveryMod.Load()
 }
 
 // ACL returns the repeater's client access-control store.

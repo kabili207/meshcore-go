@@ -126,7 +126,7 @@ func CalculatePacketHash(packet *codec.Packet) [PacketHashSize]byte {
 	t := packet.PayloadType()
 	h.Write([]byte{t})
 	if t == codec.PayloadTypeTrace {
-		h.Write([]byte{packet.PathLen})
+		h.Write([]byte{packet.PathLen, 0}) // firmware hashes its uint16_t path_len
 	}
 	h.Write(packet.Payload)
 	sum := h.Sum(nil)

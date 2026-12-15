@@ -650,6 +650,16 @@ func TestParsePathContent(t *testing.T) {
 	}
 }
 
+func TestParsePathContentMasksExtraType(t *testing.T) {
+	pc, err := ParsePathContent([]byte{0x01, 0xAA, 0xF0 | PayloadTypeAck, 0x01, 0x02, 0x03, 0x04})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pc.ExtraType != PayloadTypeAck {
+		t.Errorf("ExtraType = %#x, want %#x (upper bits reserved)", pc.ExtraType, PayloadTypeAck)
+	}
+}
+
 func TestParsePathContentRejectsReservedMode(t *testing.T) {
 	// path_len 0xC1 = mode 3 (reserved, 4-byte hashes), 1 hop. Firmware's
 	// isValidPathLen drops these; a long enough buffer must not make it parse.

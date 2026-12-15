@@ -38,7 +38,8 @@ func (n *RepeaterNode) handleControl(pkt *codec.Packet) {
 // handleDiscoverReq answers a NODE_DISCOVER_REQ that asks for repeaters, subject
 // to the discover rate limit, with a zero-hop response carrying our identity and
 // the request's inbound SNR. Like firmware, it stays silent when forwarding is
-// off or when both advert intervals are 0 (isHiddenNode).
+// off, when both advert intervals are 0 (isHiddenNode), or when the request's
+// since is after the last "region save".
 func (n *RepeaterNode) handleDiscoverReq(pkt *codec.Packet, ctrl *codec.ControlPayload) {
 	if !n.base.Router.GetForwardPackets() {
 		return
@@ -53,8 +54,8 @@ func (n *RepeaterNode) handleDiscoverReq(pkt *codec.Packet, ctrl *codec.ControlP
 	if err != nil {
 		return
 	}
-	if req.TypeFilter&(1<<codec.NodeTypeRepeater) == 0 {
-		return // request isn't looking for repeaters
+	if req.TypeFilter&(1<<codec.NodeTypeRepeater) == 0 || n.discoveryMod.Load() < req.Since {
+		return
 	}
 
 	pub := n.base.PublicKey()

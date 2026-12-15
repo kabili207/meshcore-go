@@ -514,7 +514,7 @@ func ParsePathContent(data []byte) (*PathContent, error) {
 	copy(content.Path, data[1:1+pathByteLen])
 
 	extraTypeOffset := 1 + pathByteLen
-	content.ExtraType = data[extraTypeOffset]
+	content.ExtraType = data[extraTypeOffset] & 0x0F // upper bits reserved, as in firmware
 
 	if extraTypeOffset+1 < len(data) {
 		content.Extra = data[extraTypeOffset+1:]

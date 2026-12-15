@@ -9,8 +9,9 @@ import (
 	"github.com/kabili207/meshcore-go/device/event"
 )
 
-// RepeaterFirmwareVersion is the protocol version reported in login responses.
-const RepeaterFirmwareVersion = 0x01
+// RepeaterFirmwareVersion is the protocol version reported in login responses,
+// firmware's FIRMWARE_VER_LEVEL. Level 2 tells apps GET_OWNER_INFO is available.
+const RepeaterFirmwareVersion = 0x02
 
 // dispatchEvents routes BaseNode events to the repeater's admin handlers.
 func (n *RepeaterNode) dispatchEvents(evt any) {

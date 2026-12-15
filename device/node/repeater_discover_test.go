@@ -2,10 +2,12 @@ package node
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"testing"
 
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
+	"github.com/kabili207/meshcore-go/device/router"
 	"github.com/kabili207/meshcore-go/transport"
 )
 
@@ -179,5 +181,40 @@ func TestRepeaterDiscover_IgnoresUnsolicitedResponse(t *testing.T) {
 
 	if n.neighbors.count() != 0 {
 		t.Error("unsolicited discover response should not be recorded")
+	}
+}
+
+func TestRepeaterDiscover_Since(t *testing.T) {
+	n, ct := newTestRepeater(t, "adminpw", "guestpw")
+	n.base.Router.SetRegionMap(router.NewRegionMap(nil))
+	since := n.base.Clock().GetCurrentTime() - 10
+	send := func() {
+		data := codec.BuildNodeDiscoverReqPayload(1<<codec.NodeTypeRepeater, 1, since)
+		n.base.processPacket(codec.NewPacket(codec.PayloadTypeControl, codec.RouteTypeDirect, data), transport.PacketSourceMQTT)
+	}
+
+	send()
+	if countControl(ct) != 0 {
+		t.Fatal("answered a request whose since is after the last region save")
+	}
+
+	n.ExecuteCLI("region save")
+	if got := n.DiscoveryModTime(); got < since {
+		t.Fatalf("DiscoveryModTime = %d, want at least %d", got, since)
+	}
+	send()
+	if countControl(ct) != 1 {
+		t.Error("no answer after region save")
+	}
+}
+
+func TestRepeaterDiscover_ModTimeRestored(t *testing.T) {
+	kp, _ := crypto.GenerateKeyPair()
+	n, err := NewRepeater(RepeaterConfig{PrivateKey: ed25519.PrivateKey(kp.PrivateKey), DiscoveryModTime: 1234})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := n.DiscoveryModTime(); got != 1234 {
+		t.Errorf("DiscoveryModTime = %d, want 1234", got)
 	}
 }

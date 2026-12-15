@@ -91,3 +91,23 @@ func TestAnonRequestReplyScope(t *testing.T) {
 		t.Error("anon request reply scope was not resolved")
 	}
 }
+
+// Firmware's createPathReturn refuses a path plus reply over MAX_COMBINED_PATH
+// (166 bytes, counting 5 bytes of overhead), and nothing is sent.
+func TestSendReply_PathReturnTooLong(t *testing.T) {
+	node, _ := testNode(t)
+	ct := &captureTransport{}
+	node.Router.AddTransport(ct, transport.PacketSourceMQTT)
+	peer := peerKeyPair(t)
+	rc := event.ReplyContext{SharedSecret: make([]byte, 32), FloodPath: make([]byte, 60), PathHashSize: 1}
+
+	if err := node.SendReply(rc, clientID(peer), codec.PayloadTypeResponse, make([]byte, 102)); err == nil {
+		t.Error("a 167-byte path return was sent")
+	}
+	if n := len(ct.snapshot()); n != 0 {
+		t.Fatalf("sent %d packets, want none", n)
+	}
+	if err := node.SendReply(rc, clientID(peer), codec.PayloadTypeResponse, make([]byte, 101)); err != nil {
+		t.Errorf("a 166-byte path return was refused: %v", err)
+	}
+}

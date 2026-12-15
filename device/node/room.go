@@ -170,6 +170,7 @@ func NewRoom(cfg RoomConfig) (*RoomNode, error) {
 	if base.Router.GetDirectTxDelayFactor() == 0 {
 		base.Router.SetDirectTxDelayFactor(0.2)
 	}
+	base.Router.SetRegionGatesForward(false)
 
 	srv := room.NewServer(roomCfg)
 	srv.SetSender(base) // BaseNode implements room.NodeSender
