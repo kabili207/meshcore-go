@@ -135,6 +135,10 @@ contain breaking changes; those are called out explicitly below.
   both roles build. `cli.SplitReplyPrefix` handles the app's `NN|` reply
   prefix, and `codec.TruncateUTF8` and `codec.CString` replace the private
   copies each package kept.
+- **`telemetry.Battery`**, an optional method for a `telemetry.Provider`.
+  When the provider has it, `telemetry.Encode` puts the battery voltage first
+  on the self channel, as firmware does in every telemetry reply and
+  subscription push. Providers without a battery are unchanged.
 - **Room server `ro.password`**, with `room.ServerConfig.ReadOnlyPassword`
   behind it. As in firmware's room server it is not used at login; it only
   has to differ from the admin and room passwords.

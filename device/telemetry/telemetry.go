@@ -22,11 +22,17 @@ const (
 )
 
 // Provider populates a CayenneLPP encoder with telemetry readings, gated by the
-// requester's permission mask. It mirrors firmware's SensorManager.querySensors.
-// Implementations should always include base telemetry (e.g. battery voltage on
-// ChannelSelf); the mask gates the optional location and environment categories.
+// requester's permission mask. It mirrors firmware's SensorManager.querySensors:
+// the mask gates the optional location and environment categories.
 type Provider interface {
 	QuerySensors(permissions uint8, enc cayennelpp.Encoder)
+}
+
+// Battery is implemented by a Provider whose node has a battery. Encode then
+// puts its voltage first on ChannelSelf, as firmware does for every reading.
+// A node without one, such as a host, leaves it out.
+type Battery interface {
+	BatteryMilliVolts() uint16
 }
 
 // Mask computes the effective permission mask for a GET_TELEMETRY request.
@@ -44,13 +50,18 @@ func Mask(requestData []byte, permissions uint8) uint8 {
 	return mask
 }
 
-// Encode runs the provider for a request and returns the CayenneLPP buffer. A
-// nil provider yields an empty buffer.
+// Encode runs the provider for a request and returns the CayenneLPP buffer,
+// led by the battery voltage when p implements Battery. A nil provider yields
+// an empty buffer.
 func Encode(p Provider, requestData []byte, permissions uint8) []byte {
 	if p == nil {
 		return nil
 	}
+	var out []byte
+	if b, ok := p.(Battery); ok {
+		out = AppendVoltage(out, ChannelSelf, b.BatteryMilliVolts())
+	}
 	enc := cayennelpp.NewEncoder()
 	p.QuerySensors(Mask(requestData, permissions), enc)
-	return enc.Bytes()
+	return append(out, enc.Bytes()...)
 }

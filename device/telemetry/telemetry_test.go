@@ -55,3 +55,24 @@ func TestEncode_Provider(t *testing.T) {
 		t.Errorf("Encode body = %v, want %v", got, want.Bytes())
 	}
 }
+
+type batteryProvider struct{ providerFunc }
+
+func (batteryProvider) BatteryMilliVolts() uint16 { return 3870 }
+
+// Firmware puts the battery voltage first, even for a guest whose mask
+// allows nothing else.
+func TestEncode_Battery(t *testing.T) {
+	p := batteryProvider{providerFunc(func(_ uint8, enc cayennelpp.Encoder) {
+		enc.AddTemperature(ChannelSelf, 20.0)
+	})}
+
+	got := Encode(p, nil, codec.PermACLGuest)
+	want := AppendVoltage(nil, ChannelSelf, 3870)
+	sensors := cayennelpp.NewEncoder()
+	sensors.AddTemperature(ChannelSelf, 20.0)
+	want = append(want, sensors.Bytes()...)
+	if string(got) != string(want) {
+		t.Errorf("Encode = %x, want %x", got, want)
+	}
+}
