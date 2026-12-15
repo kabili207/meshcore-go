@@ -63,6 +63,10 @@ contain breaking changes; those are called out explicitly below.
   `func(*MemoryClientStore)` has to use `room.WithPersistence` or
   `acl.WithPersistFilter` instead.
 
+- **`room.NodeSender` has a `SendTextACK` method.** The room server ACKs
+  posts itself now, so a custom sender has to implement it. `BaseNode`
+  already does.
+
 ### Security
 
 - **Repeaters now refuse replayed CLI commands and requests.** The repeater
@@ -139,6 +143,9 @@ contain breaking changes; those are called out explicitly below.
   When the provider has it, `telemetry.Encode` puts the battery voltage first
   on the self channel, as firmware does in every telemetry reply and
   subscription push. Providers without a battery are unchanged.
+- `router.Router.SendFloodReply`, which floods with the path hash size of the
+  request being answered, and `ack.PendingACK.Timeout`, a per-entry timeout.
+- `room.ClientInfo.PendingAck`, the hash of the pushed post awaiting an ACK.
 - **Room server `ro.password`**, with `room.ServerConfig.ReadOnlyPassword`
   behind it. As in firmware's room server it is not used at login; it only
   has to differ from the admin and room passwords.
@@ -236,6 +243,24 @@ contain breaking changes; those are called out explicitly below.
   Firmware sets 2 only for a client with no permissions.
 - **Leading spaces before an `NN|` prefix are skipped** on the repeater and
   room server, as in firmware, so the prefix still comes back in the reply.
+- **CLI replies are text messages on both roles.** A reply to a flooded
+  command was sent inside a PATH return, which firmware clients ignore. It
+  now goes direct along the client's stored path, or floods, as firmware's
+  does.
+- **Flooded replies use the requester's path hash size**, as firmware's
+  `sendFloodReply` does, instead of this node's own `path.hash.mode`.
+- **The room server ACKs posts the way firmware's does.** It no longer uses
+  `BaseNode`'s auto-ACK: a post gets a 4-byte ACK, direct or flooded, never a
+  PATH return. Guests, older timestamps and signed text get no ACK, and
+  signed text is ignored altogether.
+- **Room sync waits for each pushed post's ACK** before pushing that client
+  anything else, instead of re-sending the post every round. The wait is
+  firmware's: 12 s when flooded, otherwise 4 s plus 2 s per hop plus one. A
+  login or a new post holds all pushes back for 2 s, a login or direct
+  keep-alive drops the pending ACK, and any accepted request resets the push
+  failure count.
+- **A flooded keep-alive is ignored by the room server**, as in firmware. A
+  direct one updates the sync point even when no path is known to answer it.
 ### Deprecated
 
 - **`router.Config.DefaultReplyScope`.** It stood in for firmware's

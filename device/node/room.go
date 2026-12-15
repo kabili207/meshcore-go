@@ -124,6 +124,8 @@ func NewRoom(cfg RoomConfig) (*RoomNode, error) {
 	// Adverts stay out of the peer table; the room server fills it (syncPeers).
 	autoUpdateContacts := false
 
+	// The room server ACKs posts itself, as firmware's does (see HandleTextMessage).
+	autoACK := false
 	base, err := NewBase(BaseConfig{
 		PrivateKey:         cfg.PrivateKey,
 		Contacts:           cfg.Contacts,
@@ -132,6 +134,7 @@ func NewRoom(cfg RoomConfig) (*RoomNode, error) {
 		Router:             cfg.Router,
 		Transports:         cfg.Transports,
 		ForwardPackets:     forwardPackets,
+		AutoACK:            &autoACK,
 		AutoUpdateContacts: &autoUpdateContacts,
 		EventHandlers:      cfg.EventHandlers,
 		Logger:             logger,

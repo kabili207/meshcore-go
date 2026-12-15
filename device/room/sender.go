@@ -21,6 +21,10 @@ type NodeSender interface {
 	// SendACK sends an ACK packet to the specified recipient.
 	SendACK(to core.MeshCoreID, ackHash uint32)
 
+	// SendTextACK ACKs a received text message: direct along the sender's
+	// stored path when known, otherwise flooded as a reply to it.
+	SendTextACK(reply event.ReplyContext, to core.MeshCoreID, ackHash uint32)
+
 	// SendACKPayload sends an ACK with a caller-supplied wire payload. Used for
 	// the keep-alive ACK, which appends an unsynced-post count byte to the hash.
 	SendACKPayload(to core.MeshCoreID, payload []byte)

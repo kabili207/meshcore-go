@@ -135,9 +135,6 @@ func (h *testHarness) dispatchAddressed(t *testing.T, pkt *codec.Packet, src tra
 			if err != nil {
 				return
 			}
-			// BaseNode auto-ACKs before emitting; the room server relies on that
-			// and deliberately does not ACK posts itself (see HandleTextMessage).
-			h.autoACK(ct, content, plaintext, reply)
 			h.server.HandleTextMessage(&event.TextMessageReceived{
 				Event:              baseTestEvent(pkt, src, ct.ID),
 				Reply:              reply,
@@ -175,30 +172,6 @@ func (h *testHarness) dispatchAddressed(t *testing.T, pkt *codec.Packet, src tra
 			})
 		}
 		return
-	}
-}
-
-// autoACK mirrors the auto-ACK block in BaseNode.handleTxtMsg.
-func (h *testHarness) autoACK(ct *contact.ContactInfo, content *codec.TxtMsgContent, plaintext []byte, reply event.ReplyContext) {
-	sender := &testSender{h: h}
-
-	switch content.TxtType {
-	case codec.TxtTypePlain:
-		ackData := codec.TrimTxtMsgContent(plaintext, content)
-		ackHash := crypto.ComputeAckHash(ackData, ct.ID[:])
-		ackPayload := codec.BuildPlainTextAck(ackHash, plaintext, ackData)
-
-		if len(reply.FloodPath) > 0 {
-			_ = sender.sendPathReturn(reply, ct.ID, codec.PayloadTypeAck, ackPayload)
-		} else {
-			sender.SendACKPayload(ct.ID, ackPayload)
-		}
-	case codec.TxtTypeSigned:
-		ackData := codec.TrimTxtMsgContent(plaintext, content)
-		var selfID core.MeshCoreID
-		copy(selfID[:], h.serverKey.PublicKey)
-		ackHash := crypto.ComputeAckHash(ackData, selfID[:])
-		sender.SendACKPayload(ct.ID, codec.BuildAckPayload(ackHash))
 	}
 }
 
@@ -287,6 +260,10 @@ func (s *testSender) sendPathReturn(reply event.ReplyContext, to core.MeshCoreID
 
 	s.h.router.SendFloodPathWithKey(pkt, reply.ReplyScope)
 	return nil
+}
+
+func (s *testSender) SendTextACK(_ event.ReplyContext, to core.MeshCoreID, ackHash uint32) {
+	s.SendACK(to, ackHash)
 }
 
 func (s *testSender) SendACK(to core.MeshCoreID, ackHash uint32) {

@@ -297,7 +297,7 @@ func (b *BaseNode) sendEncryptedResponse(reply event.ReplyContext, to core.MeshC
 	if reply.HasDirectPath() {
 		b.Router.SendDirectPath(pkt, reply.DirectPathLen, reply.DirectPath, reply.Delay)
 	} else {
-		b.Router.SendFloodWithKeyDelayed(pkt, reply.ReplyScope, reply.Delay)
+		b.Router.SendFloodReply(pkt, reply.ReplyScope, reply.PathHashSize, reply.Delay)
 	}
 	return nil
 }
@@ -316,7 +316,7 @@ func (b *BaseNode) sendPathReturn(reply event.ReplyContext, to core.MeshCoreID, 
 		return err
 	}
 
-	b.Router.SendFloodPathWithKeyDelayed(pkt, reply.ReplyScope, reply.Delay)
+	b.Router.SendFloodReply(pkt, reply.ReplyScope, reply.PathHashSize, reply.Delay)
 	return nil
 }
 
@@ -390,6 +390,19 @@ func (b *BaseNode) SetExtraAckTransmits(n int) {
 	}
 	b.extraAckTransmits.Store(int32(n))
 	b.Router.SetExtraAckTransmits(n) // forwarded ACKs use the same setting
+}
+
+// SendTextACK ACKs a text message the way firmware's room server does: a
+// 4-byte ACK along the sender's stored path, after any multi-ACK copies, or
+// flooded in the message's scope with its path hash size when there is none.
+func (b *BaseNode) SendTextACK(reply event.ReplyContext, to core.MeshCoreID, ackHash uint32) {
+	payload := codec.BuildAckPayload(ackHash)
+	if ct := b.contacts.GetByPubKey(to); ct != nil && ct.HasDirectPath() {
+		b.sendTextAck(ct, payload)
+		return
+	}
+	pkt := codec.NewPacket(codec.PayloadTypeAck, codec.RouteTypeFlood, payload)
+	b.Router.SendFloodReply(pkt, reply.ReplyScope, reply.PathHashSize, router.TxtAckDelay)
 }
 
 // sendTextAck ACKs a received text message the way firmware's sendAckTo does,
@@ -473,6 +486,8 @@ func (b *BaseNode) buildReplyContext(pkt *codec.Packet, ct *contact.ContactInfo,
 		// Resolve here, while the request packet is in hand: the transport code
 		// is an HMAC over its payload and cannot be matched later.
 		ReplyScope: b.Router.ResolveReplyScope(pkt),
+		// A flooded reply uses the request's hash size, direct requests included.
+		PathHashSize: pkt.PathHashSize,
 	}
 	if ct.HasDirectPath() {
 		reply.DirectPath = make([]byte, len(ct.OutPath))
@@ -480,7 +495,6 @@ func (b *BaseNode) buildReplyContext(pkt *codec.Packet, ct *contact.ContactInfo,
 	}
 	if pkt.IsFlood() {
 		reply.FloodPath = append([]byte{}, pkt.Path...) // non-nil even with no hops
-		reply.PathHashSize = pkt.PathHashSize
 	}
 	return reply
 }

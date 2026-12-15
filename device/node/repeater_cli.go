@@ -52,6 +52,7 @@ func (n *RepeaterNode) handleCLIMessage(evt *event.TextMessageReceived) {
 	n.cliEcho.Note(content)
 	rc := evt.Reply
 	rc.Delay = cli.ReplyDelay
+	rc.FloodPath = nil // firmware answers CLI with a text message, never a PATH return
 	if err := n.base.SendReply(rc, evt.From, codec.PayloadTypeTxtMsg, content); err != nil {
 		n.log.Warn("failed to send CLI reply", "error", err)
 	}

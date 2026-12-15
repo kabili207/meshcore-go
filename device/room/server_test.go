@@ -788,6 +788,7 @@ func TestHandleLogin_FloodResetsOutPath(t *testing.T) {
 // mockSender captures payloads sent through the NodeSender interface.
 type mockSender struct {
 	ackPayloads  [][]byte
+	textACKs     []uint32
 	contactSends []mockContactSend
 	replies      []mockContactSend
 }
@@ -809,6 +810,9 @@ func (m *mockSender) SendReply(reply event.ReplyContext, to core.MeshCoreID, pay
 	return nil
 }
 func (m *mockSender) SendACK(_ core.MeshCoreID, _ uint32) {}
+func (m *mockSender) SendTextACK(_ event.ReplyContext, _ core.MeshCoreID, ackHash uint32) {
+	m.textACKs = append(m.textACKs, ackHash)
+}
 func (m *mockSender) SendACKPayload(_ core.MeshCoreID, payload []byte) {
 	m.ackPayloads = append(m.ackPayloads, payload)
 }
@@ -1528,5 +1532,144 @@ func TestServerStats_MarshalBinary(t *testing.T) {
 	}
 	if v := binary.LittleEndian.Uint16(data[50:52]); v != 45 {
 		t.Errorf("offset 50 n_post_push: expected 45, got %d", v)
+	}
+}
+
+// Firmware pushes a client nothing new while a pushed post awaits its ACK. The
+// ACK advances the client's sync point and frees the next push.
+func TestSyncOnce_WaitsForPendingAck(t *testing.T) {
+	h := newTestHarness(t)
+	_, clientID := h.makeClientKeyAndContact(t)
+	if _, err := h.clients.AddClient(&ClientInfo{Client: acl.Client{ID: clientID, Permissions: codec.PermACLReadWrite, LastActivity: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	other := core.MeshCoreID{0x42}
+	for _, ts := range []uint32{10, 20} {
+		_ = h.posts.AddPost(&PostInfo{Timestamp: ts, SenderID: other, Content: codec.BuildTxtMsgContent(ts, codec.TxtTypePlain, 0, "post", nil)})
+	}
+
+	if !h.server.syncOnce() {
+		t.Fatal("first round should push")
+	}
+	if h.server.syncOnce() {
+		t.Fatal("pushed again while the first push awaits its ACK")
+	}
+	c := h.clients.GetClient(clientID)
+	if !h.tracker.Resolve(c.PendingAck) {
+		t.Fatal("pending ACK not tracked")
+	}
+	if c.SyncSince != 10 || c.PendingAck != 0 {
+		t.Errorf("after ACK sync_since=%d pending=%x, want 10 and none", c.SyncSince, c.PendingAck)
+	}
+	if !h.server.syncOnce() {
+		t.Error("ACK should free the next push")
+	}
+}
+
+// After a login or a new post, firmware holds pushes for PushNotifyDelay.
+func TestSyncOnce_HoldOff(t *testing.T) {
+	h := newTestHarness(t)
+	_, clientID := h.makeClientKeyAndContact(t)
+	if _, err := h.clients.AddClient(&ClientInfo{Client: acl.Client{ID: clientID, Permissions: codec.PermACLReadWrite, LastActivity: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.posts.AddPost(&PostInfo{Timestamp: 10, SenderID: core.MeshCoreID{0x42}, Content: codec.BuildTxtMsgContent(10, codec.TxtTypePlain, 0, "post", nil)})
+
+	now := time.Now()
+	h.server.nowFn = func() time.Time { return now }
+	h.server.holdPush()
+	if h.server.syncOnce() {
+		t.Fatal("pushed during the hold-off")
+	}
+	now = now.Add(PushNotifyDelay)
+	if !h.server.syncOnce() {
+		t.Error("no push once the hold-off ended")
+	}
+}
+
+func TestPushACKTimeout(t *testing.T) {
+	h := newTestHarness(t)
+	_, clientID := h.makeClientKeyAndContact(t)
+	ct := h.contacts.GetByPubKey(clientID)
+	ct.OutPathLen = contact.PathUnknown
+	if got := h.server.pushACKTimeout(clientID); got != 12*time.Second {
+		t.Errorf("flood timeout = %v, want 12s", got)
+	}
+	ct.OutPathLen = codec.PathInfo{HashSize: 1, HopCount: 2}.ToWireByte()
+	ct.OutPath = []byte{1, 2}
+	if got := h.server.pushACKTimeout(clientID); got != 10*time.Second {
+		t.Errorf("2-hop timeout = %v, want 10s", got)
+	}
+}
+
+// Firmware handles only a direct keep-alive: a flooded one changes nothing and
+// gets no ACK. A direct one frees a push stuck waiting on its ACK.
+func TestKeepalive_DirectOnly(t *testing.T) {
+	h := newTestHarness(t)
+	ms := &mockSender{}
+	h.server.SetSender(ms)
+	clientID := keepaliveClient(t, h)
+	h.clients.GetClient(clientID).PendingAck = 0x1234
+
+	rd := binary.LittleEndian.AppendUint32(nil, 500)
+	req := func(route uint8, tag uint32) {
+		h.server.HandleRequest(&event.RequestReceived{
+			Event:       event.Event{From: clientID, RawPacket: codec.NewPacket(codec.PayloadTypeReq, route, nil)},
+			RequestType: codec.ReqTypeKeepalive,
+			Tag:         tag,
+			RequestData: rd,
+			Reply:       event.ReplyContext{DirectPath: []byte{0x01}, DirectPathLen: 1},
+		})
+	}
+
+	req(codec.RouteTypeFlood, 200)
+	c := h.clients.GetClient(clientID)
+	if len(ms.ackPayloads) != 0 || c.SyncSince != 100 || c.PendingAck == 0 {
+		t.Errorf("flooded keep-alive: %d ACKs, sync_since=%d, pending=%x; want no effect",
+			len(ms.ackPayloads), c.SyncSince, c.PendingAck)
+	}
+	req(codec.RouteTypeDirect, 201)
+	if len(ms.ackPayloads) != 1 || c.SyncSince != 500 || c.PendingAck != 0 {
+		t.Errorf("direct keep-alive: %d ACKs, sync_since=%d, pending=%x; want 1, 500, none",
+			len(ms.ackPayloads), c.SyncSince, c.PendingAck)
+	}
+}
+
+// A login holds pushes back and drops any pending push ACK; so does a new post.
+func TestHoldOff_LoginAndPost(t *testing.T) {
+	h := newTestHarness(t)
+	now := time.Now()
+	h.server.nowFn = func() time.Time { return now }
+	clientKey, err := crypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var clientID core.MeshCoreID
+	copy(clientID[:], clientKey.PublicKey)
+	_ = h.posts.AddPost(&PostInfo{Timestamp: 10, SenderID: core.MeshCoreID{0x42}, Content: codec.BuildTxtMsgContent(10, codec.TxtTypePlain, 0, "post", nil)})
+
+	h.dispatchPacket(t, h.buildAnonReqPacketWithKey(t, clientKey, 100, 0, "guest123"), transport.PacketSourceMQTT)
+	c := h.clients.GetClient(clientID)
+	if c == nil {
+		t.Fatal("login failed")
+	}
+	if h.server.syncOnce() {
+		t.Fatal("pushed during the hold-off after a login")
+	}
+	now = now.Add(PushNotifyDelay)
+	if !h.server.syncOnce() || c.PendingAck == 0 {
+		t.Fatal("no push after the hold-off")
+	}
+
+	h.dispatchPacket(t, h.buildAnonReqPacketWithKey(t, clientKey, 101, 0, "guest123"), transport.PacketSourceMQTT)
+	if c.PendingAck != 0 {
+		t.Error("login should drop the pending push ACK")
+	}
+
+	now = now.Add(PushNotifyDelay)
+	content := codec.BuildTxtMsgContent(300, codec.TxtTypePlain, 0, "new", nil)
+	h.dispatchPacket(t, h.buildAddressedPacket(t, clientKey, clientID, codec.PayloadTypeTxtMsg, content), transport.PacketSourceMQTT)
+	if h.server.syncOnce() {
+		t.Error("pushed during the hold-off after a post")
 	}
 }

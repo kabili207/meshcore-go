@@ -1085,7 +1085,7 @@ func (r *Router) SendFloodWithKey(pkt *codec.Packet, key [16]byte) {
 // SendFloodWithKeyDelayed is SendFloodWithKey with the packet held in the send
 // queue for delay first. See SendDirectDelayed.
 func (r *Router) SendFloodWithKeyDelayed(pkt *codec.Packet, key [16]byte, delay time.Duration) {
-	r.sendFloodWithScope(pkt, TransportKey(key), PriorityFloodData, delay)
+	r.sendFloodWithScope(pkt, TransportKey(key), PriorityFloodData, delay, 0)
 }
 
 // SendFloodPathWithKey is the PATH counterpart of SendFloodWithKey.
@@ -1096,7 +1096,7 @@ func (r *Router) SendFloodPathWithKey(pkt *codec.Packet, key [16]byte) {
 // SendFloodPathWithKeyDelayed is SendFloodPathWithKey with the caller choosing
 // the delay instead of PathSendDelay.
 func (r *Router) SendFloodPathWithKeyDelayed(pkt *codec.Packet, key [16]byte, delay time.Duration) {
-	r.sendFloodWithScope(pkt, TransportKey(key), PriorityFloodPath, delay)
+	r.sendFloodWithScope(pkt, TransportKey(key), PriorityFloodPath, delay, 0)
 }
 
 // sendScopedFlood is the shared implementation for the scoped flood senders.
@@ -1105,7 +1105,7 @@ func (r *Router) SendFloodPathWithKeyDelayed(pkt *codec.Packet, key [16]byte, de
 // the scope's code for this packet and transport_codes[1] is 0 (matching the
 // firmware, which reserves [1] as the reply-region hint, currently unused).
 func (r *Router) sendScopedFlood(pkt *codec.Packet, priority uint8, delay time.Duration) {
-	r.sendFloodWithScope(pkt, r.floodScope(), priority, delay)
+	r.sendFloodWithScope(pkt, r.floodScope(), priority, delay, 0)
 }
 
 // floodScope is the scope of this node's own scoped floods: the SendScope
@@ -1120,7 +1120,18 @@ func (r *Router) floodScope() TransportKey {
 // sendFloodWithScope is sendScopedFlood with the scope supplied by the caller,
 // used by the reply senders to mirror a request's scope instead of this node's
 // configured send scope.
-func (r *Router) sendFloodWithScope(pkt *codec.Packet, scope TransportKey, priority uint8, delay time.Duration) {
+// SendFloodReply floods a reply in scope key with the path hash size of the
+// request it answers, as firmware's sendFloodReply does, so it can travel the
+// way the request came. A hashSize of 0 uses this node's own path hash mode.
+func (r *Router) SendFloodReply(pkt *codec.Packet, key [16]byte, hashSize uint8, delay time.Duration) {
+	priority := uint8(PriorityFloodData)
+	if pkt.PayloadType() == codec.PayloadTypePath {
+		priority = PriorityFloodPath
+	}
+	r.sendFloodWithScope(pkt, TransportKey(key), priority, delay, hashSize)
+}
+
+func (r *Router) sendFloodWithScope(pkt *codec.Packet, scope TransportKey, priority uint8, delay time.Duration, hashSize uint8) {
 	scoped := !scope.IsNull()
 
 	routeType := uint8(codec.RouteTypeFlood)
@@ -1129,7 +1140,9 @@ func (r *Router) sendFloodWithScope(pkt *codec.Packet, scope TransportKey, prior
 	}
 	pkt.Header = (pkt.Header &^ codec.PHRouteMask) | routeType
 
-	hashSize := r.settings().PathHashMode + 1
+	if hashSize == 0 || hashSize > codec.MaxPathHashSize {
+		hashSize = r.settings().PathHashMode + 1
+	}
 	pkt.PathLen = codec.PathInfo{HashSize: hashSize, HopCount: 0}.ToWireByte()
 	pkt.PathHashSize = hashSize
 	pkt.Path = nil

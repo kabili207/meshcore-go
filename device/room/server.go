@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kabili207/meshcore-go/core/clock"
 	"github.com/kabili207/meshcore-go/core/codec"
@@ -177,6 +178,8 @@ type Server struct {
 
 	// Sync loop state
 	nextClientIdx int
+	nextPush      time.Time        // no push before this; see holdPush
+	nowFn         func() time.Time // time.Now, replaced in tests
 }
 
 // SetSender sets the NodeSender used by event-based handler methods
@@ -247,8 +250,9 @@ func NewServer(cfg ServerConfig) *Server {
 		}
 	}
 	s := &Server{
-		cfg: cfg,
-		log: logger.WithGroup("room"),
+		cfg:   cfg,
+		log:   logger.WithGroup("room"),
+		nowFn: time.Now,
 	}
 	s.cli = s.buildCLI()
 	s.syncPeers() // clients restored from persistence

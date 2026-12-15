@@ -68,6 +68,7 @@ func (s *Server) HandleLogin(evt *event.AnonRequestReceived) {
 	client.LastTimestamp = senderTimestamp
 	client.SyncSince = senderSyncSince
 	client.PushFailures = 0
+	s.clearPendingAck(client)
 	client.LastActivity = nowTS
 	client.Permissions = uint8(perm)
 	// A flood-routed login means any stored direct path may be stale (the client
@@ -97,6 +98,7 @@ func (s *Server) HandleLogin(evt *event.AnonRequestReceived) {
 
 	// Build and send login response
 	s.sendLoginResponseEvent(evt.Reply, senderID, uint8(perm), nowTS)
+	s.holdPush() // let the response arrive before any post
 }
 
 // sendLoginResponseEvent sends a login OK response using the event-based sender.
@@ -120,7 +122,10 @@ func (s *Server) sendLoginResponseEvent(reply event.ReplyContext, recipientID co
 	s.log.Debug("sent login response", "peer", recipientID.String())
 }
 
-// HandleTextMessage processes a decrypted text message event from a client.
+// HandleTextMessage processes a decrypted text message event from a client, as
+// firmware's room server does in onPeerDataRecv: plain text from a non-guest is
+// posted and ACKed, CLI from an admin is answered, and anything else is ignored.
+// A retry (the same timestamp again) is ACKed but not posted or run again.
 func (s *Server) HandleTextMessage(evt *event.TextMessageReceived) {
 	senderID := evt.From
 
@@ -129,67 +134,56 @@ func (s *Server) HandleTextMessage(evt *event.TextMessageReceived) {
 		s.log.Debug("addressed from non-client", "peer", senderID.String())
 		return
 	}
+	switch evt.TxtType {
+	case codec.TxtTypePlain, codec.TxtTypeCLI, codec.TxtTypeCLICommand:
+	default:
+		return
+	}
 
-	if s.echo.Matches(codec.BuildTxtMsgContent(evt.Timestamp, evt.TxtType, evt.Attempt, evt.Message, nil)) {
+	content := codec.BuildTxtMsgContent(evt.Timestamp, evt.TxtType, evt.Attempt, evt.Message, nil)
+	if s.echo.Matches(content) {
 		s.log.Debug("text is our own CLI reply, dropping", "peer", senderID.String())
 		return
 	}
-
-	nowTS := s.cfg.Clock.GetCurrentTime()
-	client.LastActivity = nowTS
-
-	// Replay/retry check. A message whose sender timestamp is not greater than
-	// the last one seen from this client is a retransmission (or an old replay);
-	// the ACK was already sent by BaseNode, so just skip reprocessing. Mirrors
-	// the firmware's sender_timestamp vs last_timestamp gate.
-	if evt.Timestamp <= client.LastTimestamp {
+	if evt.Timestamp < client.LastTimestamp {
 		s.log.Debug("txt replay", "peer", senderID.String(), "ts", evt.Timestamp)
 		return
 	}
+	isRetry := evt.Timestamp == client.LastTimestamp
 	client.LastTimestamp = evt.Timestamp
+	client.LastActivity = s.cfg.Clock.GetCurrentTime()
 	client.PushFailures = 0
 
-	switch evt.TxtType {
-	case codec.TxtTypePlain:
-		if !client.CanWrite() {
-			if client.IsGuest() {
-				return
-			}
+	if evt.TxtType != codec.TxtTypePlain {
+		if client.IsAdmin() && !isRetry {
+			s.handleCLICommandEvent(evt.Reply, senderID, evt.Message, evt.Timestamp)
 		}
-
-		// Store the post
-		postNowTS := s.cfg.Clock.GetCurrentTimeUnique()
-		// Build content for ACK hash computation and storage.
-		// The event carries the message string; we reconstruct the content
-		// for storage using the same format the firmware expects.
-		content := codec.BuildTxtMsgContent(postNowTS, codec.TxtTypePlain, 0, evt.Message, nil)
-		ackData := codec.TrimTxtMsgContent(content, &codec.TxtMsgContent{
-			TxtType: codec.TxtTypePlain,
-			Message: evt.Message,
-		})
-
-		_ = s.cfg.Posts.AddPost(&PostInfo{
-			Timestamp: postNowTS,
-			SenderID:  senderID,
-			Content:   ackData,
-		})
-		if s.cfg.PostCounter != nil {
-			s.cfg.PostCounter.IncrementPosted()
-		}
-
-		s.log.Debug("post stored",
-			"sender", senderID.String(),
-			"timestamp", postNowTS)
-
-		// Note: ACK is already sent by BaseNode's auto-ACK for TxtTypePlain.
-		// The room server does NOT need to send ACK separately.
-
-	case codec.TxtTypeCLI, codec.TxtTypeCLICommand:
-		if !client.IsAdmin() {
-			return
-		}
-		s.handleCLICommandEvent(evt.Reply, senderID, evt.Message, evt.Timestamp)
+		return
 	}
+	if client.IsGuest() {
+		return
+	}
+	if !isRetry {
+		s.storePost(senderID, evt.Message)
+	}
+	if s.sender != nil {
+		s.sender.SendTextACK(evt.Reply, senderID, crypto.ComputeAckHash(content, senderID[:]))
+	}
+}
+
+// storePost adds a post from a client, stamped with our own clock.
+func (s *Server) storePost(senderID core.MeshCoreID, message string) {
+	postNowTS := s.cfg.Clock.GetCurrentTimeUnique()
+	_ = s.cfg.Posts.AddPost(&PostInfo{
+		Timestamp: postNowTS,
+		SenderID:  senderID,
+		Content:   codec.BuildTxtMsgContent(postNowTS, codec.TxtTypePlain, 0, message, nil),
+	})
+	if s.cfg.PostCounter != nil {
+		s.cfg.PostCounter.IncrementPosted()
+	}
+	s.holdPush()
+	s.log.Debug("post stored", "sender", senderID.String(), "timestamp", postNowTS)
 }
 
 // handleCLICommandEvent processes a CLI command and sends the reply via the event-based sender.
@@ -209,8 +203,10 @@ func (s *Server) handleCLICommandEvent(reply event.ReplyContext, senderID core.M
 	content := codec.BuildTxtMsgContent(nowTS, codec.TxtTypeCLI, 0, prefix+replyText, nil)
 	s.echo.Note(content)
 	// Firmware's room server answers CLI with the plain response delay; only the
-	// repeater uses the longer cli.ReplyDelay.
+	// repeater uses the longer cli.ReplyDelay. The reply is a text message, never
+	// a PATH return.
 	reply.Delay = router.ServerResponseDelay
+	reply.FloodPath = nil
 
 	if s.sender != nil {
 		if err := s.sender.SendReply(reply, senderID, codec.PayloadTypeTxtMsg, content); err != nil {
@@ -238,6 +234,7 @@ func (s *Server) HandleRequest(evt *event.RequestReceived) {
 
 	nowTS := s.cfg.Clock.GetCurrentTime()
 	client.LastActivity = nowTS
+	client.PushFailures = 0 // so pushes resume if they had failed
 
 	tag := evt.Tag
 
@@ -245,10 +242,9 @@ func (s *Server) HandleRequest(evt *event.RequestReceived) {
 	case codec.ReqTypeKeepalive:
 		s.log.Debug("keepalive", "peer", senderID.String())
 
-		// Firmware only answers keep-alives over a direct path (the response
-		// goes back on the client's known out_path).
-		if !evt.Reply.HasDirectPath() {
-			s.log.Debug("keepalive without direct path, not responding", "peer", senderID.String())
+		// Firmware handles only a direct keep-alive, and answers it only along
+		// the client's known out_path.
+		if evt.RawPacket != nil && !evt.RawPacket.IsDirect() {
 			return
 		}
 
@@ -262,7 +258,11 @@ func (s *Server) HandleRequest(evt *event.RequestReceived) {
 		if fs := binary.LittleEndian.Uint32(forceSinceBytes[:]); fs > 0 {
 			client.SyncSince = fs
 		}
-		client.PushFailures = 0
+		s.clearPendingAck(client)
+		if !evt.Reply.HasDirectPath() {
+			s.log.Debug("keepalive without direct path, not responding", "peer", senderID.String())
+			return
+		}
 
 		// ACK hash over timestamp(4) + type(1) + forceSince(4), keyed by the
 		// client's pubkey. This must match what firmware hashes (data[0:9]).

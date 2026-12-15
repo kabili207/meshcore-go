@@ -353,3 +353,24 @@ func TestTracker_ResolvePeer(t *testing.T) {
 		t.Error("a resolved entry should be gone")
 	}
 }
+
+func TestTracker_PerEntryTimeout(t *testing.T) {
+	tr := NewTracker(TrackerConfig{ACKTimeout: 100 * time.Millisecond})
+	now := time.Now()
+	tr.nowFn = func() time.Time { return now }
+
+	var long, short atomic.Bool
+	tr.Track(1, PendingACK{Timeout: time.Second, OnTimeout: func() { long.Store(true) }})
+	tr.Track(2, PendingACK{OnTimeout: func() { short.Store(true) }})
+
+	now = now.Add(200 * time.Millisecond)
+	tr.checkTimeouts()
+	if long.Load() || !short.Load() {
+		t.Fatalf("after 200ms: long=%v short=%v, want only the default entry timed out", long.Load(), short.Load())
+	}
+	now = now.Add(time.Second)
+	tr.checkTimeouts()
+	if !long.Load() {
+		t.Error("entry with its own timeout should time out after it")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"time"
 
+	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
 	"github.com/kabili207/meshcore-go/device/ack"
@@ -26,7 +27,34 @@ const (
 	// MaxPushFailures is the maximum consecutive push failures before
 	// skipping a client. Firmware: 3.
 	MaxPushFailures = 3
+
+	// PushNotifyDelay holds pushes back after a login or a new post, giving
+	// the login response or the post's ACK time to arrive first.
+	// Firmware: PUSH_NOTIFY_DELAY_MILLIS.
+	PushNotifyDelay = 2 * time.Second
+
+	// Firmware's wait for a pushed post's ACK: PUSH_ACK_TIMEOUT_FLOOD when
+	// flooded, else PUSH_TIMEOUT_BASE + PUSH_ACK_TIMEOUT_FACTOR per hop + 1.
+	pushACKTimeoutFlood  = 12 * time.Second
+	pushTimeoutBase      = 4 * time.Second
+	pushACKTimeoutFactor = 2 * time.Second
 )
+
+// holdPush delays the next push by PushNotifyDelay.
+func (s *Server) holdPush() {
+	s.mu.Lock()
+	s.nextPush = s.nowFn().Add(PushNotifyDelay)
+	s.mu.Unlock()
+}
+
+// clearPendingAck stops waiting for the client's pushed post to be ACKed, so
+// the next push can go out. A late ACK for it is then ignored.
+func (s *Server) clearPendingAck(client *ClientInfo) {
+	if client.PendingAck != 0 && s.cfg.ACKTracker != nil {
+		s.cfg.ACKTracker.Cancel(client.PendingAck)
+	}
+	client.PendingAck = 0
+}
 
 // runSyncLoop runs the post sync loop until the context is cancelled.
 func (s *Server) runSyncLoop(ctx context.Context) {
@@ -57,6 +85,10 @@ func (s *Server) syncOnce() bool {
 	}
 
 	s.mu.Lock()
+	if s.nowFn().Before(s.nextPush) {
+		s.mu.Unlock()
+		return false
+	}
 	idx := s.nextClientIdx
 	s.nextClientIdx = (s.nextClientIdx + 1) % clientCount
 	s.mu.Unlock()
@@ -77,8 +109,9 @@ func (s *Server) syncOnce() bool {
 		return false
 	}
 
-	// Skip if client is not ready for push
-	if client.LastActivity == 0 {
+	// Skip a client still waiting on a pushed post's ACK, or one not yet heard
+	// from since a restart.
+	if client.PendingAck != 0 || client.LastActivity == 0 {
 		return false
 	}
 	if client.PushFailures >= MaxPushFailures {
@@ -148,28 +181,29 @@ func (s *Server) pushPostToClient(client *ClientInfo, post *PostInfo) {
 	// over the full signed payload.
 	ackHash := crypto.ComputeAckHash(payload, client.ID[:])
 
-	// Track this push for ACK
 	clientID := client.ID
 	postTimestamp := post.Timestamp
+	client.PendingAck = ackHash
+	client.PushPostTimestamp = postTimestamp
 	if s.cfg.ACKTracker != nil {
 		s.cfg.ACKTracker.Track(ackHash, ack.PendingACK{
+			Peer:    clientID,
+			Timeout: s.pushACKTimeout(clientID),
 			OnACK: func() {
-				c := s.cfg.Clients.GetClient(clientID)
-				if c != nil {
-					c.SyncSince = postTimestamp
+				if c := s.cfg.Clients.GetClient(clientID); c != nil && c.PendingAck == ackHash {
+					c.PendingAck = 0
 					c.PushFailures = 0
+					c.SyncSince = postTimestamp
 				}
 			},
 			OnTimeout: func() {
-				c := s.cfg.Clients.GetClient(clientID)
-				if c != nil {
+				if c := s.cfg.Clients.GetClient(clientID); c != nil && c.PendingAck == ackHash {
+					c.PendingAck = 0
 					c.PushFailures++
 				}
 			},
 		})
 	}
-
-	client.PushPostTimestamp = postTimestamp
 
 	if s.sender == nil {
 		s.log.Warn("no sender configured, cannot push post", "peer", client.ID.String())
@@ -177,6 +211,7 @@ func (s *Server) pushPostToClient(client *ClientInfo, post *PostInfo) {
 	}
 	if err := s.sender.SendToContact(client.ID, codec.PayloadTypeTxtMsg, payload); err != nil {
 		s.log.Debug("failed to push post", "peer", client.ID.String(), "error", err)
+		s.clearPendingAck(client)
 		return
 	}
 
@@ -187,4 +222,18 @@ func (s *Server) pushPostToClient(client *ClientInfo, post *PostInfo) {
 	s.log.Debug("pushed post to client",
 		"peer", client.ID.String(),
 		"post_ts", postTimestamp)
+}
+
+// pushACKTimeout is how long to wait for a pushed post's ACK, by the route the
+// push takes to the client.
+func (s *Server) pushACKTimeout(id core.MeshCoreID) time.Duration {
+	if s.cfg.Contacts == nil {
+		return pushACKTimeoutFlood
+	}
+	ct := s.cfg.Contacts.GetByPubKey(id)
+	if ct == nil || !ct.HasDirectPath() {
+		return pushACKTimeoutFlood
+	}
+	hops := time.Duration(ct.OutPathLen & 63)
+	return pushTimeoutBase + pushACKTimeoutFactor*(hops+1)
 }

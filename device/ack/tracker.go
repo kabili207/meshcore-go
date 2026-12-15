@@ -42,6 +42,9 @@ type PendingACK struct {
 	// OnTimeout is called when all retry attempts are exhausted. May be nil.
 	OnTimeout func()
 
+	// Timeout, if set, replaces TrackerConfig.ACKTimeout for this entry.
+	Timeout time.Duration
+
 	// Resend is called for each retry attempt. If it returns an error the
 	// retry is counted but the error is logged. May be nil (no retries).
 	Resend func() error
@@ -186,7 +189,11 @@ func (t *Tracker) checkTimeouts() {
 	var retries []uint32
 
 	for hash, p := range t.pending {
-		if now.Sub(p.sentAt) < t.cfg.ACKTimeout {
+		timeout := t.cfg.ACKTimeout
+		if p.Timeout > 0 {
+			timeout = p.Timeout
+		}
+		if now.Sub(p.sentAt) < timeout {
 			continue
 		}
 		if p.retries < t.cfg.MaxRetries && p.Resend != nil {

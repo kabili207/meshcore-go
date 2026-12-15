@@ -18,4 +18,5 @@ type ClientInfo struct {
 	SyncSince         uint32 // sync messages since this timestamp (room's clock)
 	PushPostTimestamp uint32 // timestamp of last pushed post
 	PushFailures      uint8  // consecutive failed push attempts
+	PendingAck        uint32 // ACK hash of the post push awaiting an ACK; 0 when none
 }
