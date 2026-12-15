@@ -387,11 +387,17 @@ func TestRoomCLI_SetPerm(t *testing.T) {
 	if c := h.server.cfg.Clients.GetClient(id); c == nil || c.Permissions != 3 {
 		t.Fatalf("client = %+v, want perms 3", c)
 	}
+	if h.contacts.GetByPubKey(id) == nil {
+		t.Error("setperm should add the client as a peer")
+	}
 	if got := h.server.executeCLI("setperm " + full[:6] + " 0"); got != "OK" {
 		t.Errorf("guest delete = %q", got)
 	}
 	if c := h.server.cfg.Clients.GetClient(id); c != nil {
 		t.Errorf("client still present after guest setperm")
+	}
+	if h.contacts.GetByPubKey(id) != nil {
+		t.Error("setperm to guest should remove the peer")
 	}
 }
 

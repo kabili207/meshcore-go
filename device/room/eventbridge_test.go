@@ -1,6 +1,7 @@
 package room
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -328,30 +329,24 @@ func (s *testSender) selfHash() uint8 {
 
 // --- Coverage for handlers the legacy path used to obscure ---
 
-func TestHandlePath_SyncsClientRouting(t *testing.T) {
+func TestHandleContactPathUpdated_StoresClientPath(t *testing.T) {
 	h := newTestHarness(t)
 	_, clientID := h.makeClientKeyAndContact(t)
 
-	if _, err := h.clients.AddClient(&ClientInfo{Client: acl.Client{ID: clientID}}); err != nil {
+	if _, err := h.clients.AddClient(&ClientInfo{Client: acl.Client{ID: clientID, OutPathLen: acl.PathUnknown}}); err != nil {
 		t.Fatal(err)
 	}
 
-	// BaseNode stores the learned path on the contact before emitting; the room
-	// server mirrors it into the client store.
-	ct := h.contacts.GetByPubKey(clientID)
-	ct.OutPathLen = 2
-	ct.OutPath = []byte{0xAA, 0xBB}
-
-	h.server.HandlePath(&event.PathReceived{
-		Event: event.Event{From: clientID},
+	h.server.HandleContactPathUpdated(&event.ContactPathUpdated{
+		Contact: &contact.ContactInfo{ID: clientID, OutPathLen: 2, OutPath: []byte{0xAA, 0xBB}},
 	})
 
 	client := h.clients.GetClient(clientID)
-	if client.OutPathLen != 2 {
-		t.Errorf("client OutPathLen = %d, want 2", client.OutPathLen)
+	if client.OutPathLen != 2 || !bytes.Equal(client.OutPath, []byte{0xAA, 0xBB}) {
+		t.Errorf("client path = %d %x, want 2 aabb", client.OutPathLen, client.OutPath)
 	}
-	if len(client.OutPath) != 2 || client.OutPath[0] != 0xAA {
-		t.Errorf("client OutPath = %v, want [aa bb]", client.OutPath)
+	if client.LastActivity == 0 {
+		t.Error("a PATH should mark the client active")
 	}
 }
 
@@ -370,24 +365,6 @@ func TestHandlePath_ResolvesPiggybackedACK(t *testing.T) {
 
 	if !resolved {
 		t.Error("a PATH carrying an ACK should resolve the pending entry")
-	}
-}
-
-func TestHandlePath_ClearsStalePathWhenContactHasNone(t *testing.T) {
-	h := newTestHarness(t)
-	_, clientID := h.makeClientKeyAndContact(t)
-
-	if _, err := h.clients.AddClient(&ClientInfo{
-		Client: acl.Client{ID: clientID, OutPathLen: 3, OutPath: []byte{1, 2, 3}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Contact has no direct path, so the client's stale one must be cleared.
-	h.server.HandlePath(&event.PathReceived{Event: event.Event{From: clientID}})
-
-	if client := h.clients.GetClient(clientID); client.OutPath != nil {
-		t.Errorf("stale client OutPath should be cleared, got %v", client.OutPath)
 	}
 }
 

@@ -15,37 +15,14 @@ import (
 	"github.com/kabili207/meshcore-go/device/telemetry"
 )
 
-// syncPeers makes the contact store hold exactly the room's clients. Firmware's
-// room server looks peers up in its ACL (searchPeersByHash), so only logged-in
-// clients can send it addressed packets, and adverts never crowd them out.
+// syncPeers makes the contact store hold exactly the room's clients.
 func (s *Server) syncPeers() {
 	if s.cfg.Contacts == nil || s.cfg.Clients == nil || s.cfg.Clock == nil {
 		return
 	}
-	var stale []core.MeshCoreID
-	s.cfg.Contacts.ForEach(func(ct *contact.ContactInfo) bool {
-		if s.cfg.Clients.GetClient(ct.ID) == nil {
-			stale = append(stale, ct.ID)
-		}
-		return true
-	})
-	for _, id := range stale {
-		_ = s.cfg.Contacts.RemoveContact(id)
+	if err := acl.SyncPeers(s.cfg.Clients, s.cfg.Contacts, s.cfg.Clock.GetCurrentTime()); err != nil {
+		s.log.Warn("failed to add clients as peers", "error", err)
 	}
-
-	nowTS := s.cfg.Clock.GetCurrentTime()
-	s.cfg.Clients.ForEach(func(c *ClientInfo) bool {
-		if s.cfg.Contacts.GetByPubKey(c.ID) == nil {
-			if _, err := s.cfg.Contacts.AddContact(&contact.ContactInfo{
-				ID:         c.ID,
-				OutPathLen: contact.PathUnknown,
-				LastMod:    nowTS,
-			}); err != nil {
-				s.log.Warn("failed to add client as peer", "peer", c.ID.String(), "error", err)
-			}
-		}
-		return true
-	})
 }
 
 // HandleLogin processes a login attempt from a decrypted AnonRequestReceived
@@ -80,7 +57,7 @@ func (s *Server) HandleLogin(evt *event.AnonRequestReceived) {
 		client = existingClient
 	} else {
 		client, err = s.cfg.Clients.AddClient(&ClientInfo{
-			Client: acl.Client{ID: senderID},
+			Client: acl.Client{ID: senderID, OutPathLen: acl.PathUnknown},
 		})
 		if err != nil {
 			s.log.Warn("failed to add client", "error", err)
@@ -94,6 +71,12 @@ func (s *Server) HandleLogin(evt *event.AnonRequestReceived) {
 	client.PushFailures = 0
 	client.LastActivity = nowTS
 	client.Permissions = uint8(perm)
+	// A flood-routed login means any stored direct path may be stale (the client
+	// moved or lost the route). Reset it so the path is rediscovered, matching
+	// firmware, which sets out_path_len to UNKNOWN on a flood login.
+	if evt.Reply.HasFloodPath() {
+		client.OutPathLen, client.OutPath = acl.PathUnknown, nil
+	}
 	// Stores persist on Add/Update, and the Add above saw none of these fields.
 	if err := s.cfg.Clients.UpdateClient(client); err != nil {
 		s.log.Warn("failed to update client", "error", err)
@@ -102,9 +85,6 @@ func (s *Server) HandleLogin(evt *event.AnonRequestReceived) {
 	// The login may have evicted another client, so resync rather than just add.
 	s.syncPeers()
 
-	// A flood-routed login means any stored direct path may be stale (the client
-	// moved or lost the route). Reset it so the path is rediscovered, matching
-	// firmware, which sets out_path_len to UNKNOWN on a flood login.
 	if evt.Reply.HasFloodPath() {
 		if ct := s.cfg.Contacts.GetByPubKey(senderID); ct != nil {
 			ct.OutPathLen = contact.PathUnknown
@@ -407,26 +387,8 @@ func (s *Server) handleGetAccessListEvent(reply event.ReplyContext, tag uint32, 
 	}
 }
 
-// HandlePath processes a decrypted PATH event. Updates client routing
-// info and handles piggybacked ACKs.
+// HandlePath processes a decrypted PATH event carrying a piggybacked ACK.
 func (s *Server) HandlePath(evt *event.PathReceived) {
-	senderID := evt.From
-
-	// Update client's path if they're in the client store
-	ct := s.cfg.Contacts.GetByPubKey(senderID)
-	if ct != nil {
-		client := s.cfg.Clients.GetClient(senderID)
-		if client != nil {
-			client.OutPathLen = ct.OutPathLen
-			if ct.HasDirectPath() && len(ct.OutPath) > 0 {
-				client.OutPath = make([]byte, len(ct.OutPath))
-				copy(client.OutPath, ct.OutPath)
-			} else {
-				client.OutPath = nil
-			}
-		}
-	}
-
 	// Handle piggybacked ACK (already handled by BaseNode's PATH unwrapping,
 	// but for PATH packets with unknown inner types we handle here)
 	if evt.InnerType == codec.PayloadTypeAck && len(evt.InnerData) >= 4 {
@@ -435,6 +397,15 @@ func (s *Server) HandlePath(evt *event.PathReceived) {
 			s.cfg.ACKTracker.Resolve(ackPayload.Checksum)
 		}
 	}
+}
+
+// HandleContactPathUpdated stores the route a PATH packet gave a client in its
+// entry, so it survives a restart.
+func (s *Server) HandleContactPathUpdated(evt *event.ContactPathUpdated) {
+	if s.cfg.Clients == nil || s.cfg.Clock == nil || evt.Contact == nil {
+		return
+	}
+	acl.RecordPath(s.cfg.Clients, evt.Contact.ID, evt.Contact.OutPathLen, evt.Contact.OutPath, s.cfg.Clock.GetCurrentTime())
 }
 
 // HandleAdvertReceived processes an advert event. Updates client routing

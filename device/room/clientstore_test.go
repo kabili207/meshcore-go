@@ -354,8 +354,13 @@ func TestMemoryClientStore_ForEach(t *testing.T) {
 
 func TestMemoryClientStore_DefaultCapacity(t *testing.T) {
 	s := NewMemoryClientStore(0)
-	if s.maxClients != DefaultMaxClients {
-		t.Errorf("maxClients = %d, want %d", s.maxClients, DefaultMaxClients)
+	for i := 0; i < DefaultMaxClients; i++ {
+		if _, err := s.AddClient(makeClient(makeClientID(byte(i)), "", codec.PermACLAdmin, 0)); err != nil {
+			t.Fatalf("AddClient %d: %v", i, err)
+		}
+	}
+	if _, err := s.AddClient(makeClient(makeClientID(0xFF), "", codec.PermACLAdmin, 0)); err != ErrClientsFull {
+		t.Errorf("AddClient past capacity: err = %v, want ErrClientsFull", err)
 	}
 }
 

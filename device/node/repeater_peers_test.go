@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"path/filepath"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
 	"github.com/kabili207/meshcore-go/device/acl"
+	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/device/event"
 	"github.com/kabili207/meshcore-go/transport"
 )
@@ -150,5 +152,59 @@ func TestRepeaterPeers_PersistedAdminRunsCLI(t *testing.T) {
 	n2.base.processPacket(buildRepeaterCLI(t, n2, client, "get role"), transport.PacketSourceMQTT)
 	if _, ok := lastCLIReply(t, n2, client, ct); !ok {
 		t.Fatal("restored admin's CLI went unanswered")
+	}
+}
+
+// A route learned from a PATH is saved with the ACL entry, so after a restart
+// the restored peer replies direct instead of flooding.
+func TestRepeaterPeers_PersistedPathRestored(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "acl.json")
+	kp, _ := crypto.GenerateKeyPair()
+	client, _ := crypto.GenerateKeyPair()
+	cfg := RepeaterConfig{PrivateKey: ed25519.PrivateKey(kp.PrivateKey), AdminPassword: "adminpw"}
+
+	fs := acl.NewFileStore(path)
+	cfg.ACLPersistence = fs
+	n, err := NewRepeater(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginAdmin(t, n, client)
+	route := []byte{0x31, 0x32}
+	n.dispatchEvents(&event.ContactPathUpdated{
+		Contact: &contact.ContactInfo{ID: clientID(client), OutPathLen: 2, OutPath: route},
+	})
+	if err := fs.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.ACLPersistence = acl.NewFileStore(path)
+	n2, err := NewRepeater(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := n2.base.Contacts().GetByPubKey(clientID(client))
+	if peer == nil || peer.OutPathLen != 2 || !bytes.Equal(peer.OutPath, route) {
+		t.Errorf("restored peer = %+v, want path %x", peer, route)
+	}
+}
+
+// A direct login keeps the client's saved route; a flood login drops it.
+func TestRepeaterLogin_FloodResetsSavedPath(t *testing.T) {
+	n, _ := newTestRepeater(t, "adminpw", "guestpw")
+	client, _ := crypto.GenerateKeyPair()
+	loginAdmin(t, n, client)
+	acl.RecordPath(n.acl, clientID(client), 1, []byte{0x31}, 10)
+
+	n.base.processPacket(buildRepeaterLogin(t, n, client, 200, "adminpw"), transport.PacketSourceMQTT)
+	if c := n.acl.GetClient(clientID(client)); c.OutPathLen != 1 {
+		t.Errorf("after a direct login path len = %d, want 1", c.OutPathLen)
+	}
+
+	flood := buildRepeaterLogin(t, n, client, 300, "adminpw")
+	flood.Header = flood.Header&^codec.PHRouteMask | codec.RouteTypeFlood
+	n.base.processPacket(flood, transport.PacketSourceMQTT)
+	if c := n.acl.GetClient(clientID(client)); c.OutPathLen != acl.PathUnknown {
+		t.Errorf("after a flood login path len = %d, want unknown", c.OutPathLen)
 	}
 }

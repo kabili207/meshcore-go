@@ -52,6 +52,17 @@ contain breaking changes; those are called out explicitly below.
   *Migration:* an `OnSettingChanged` hook that saves every key now saves the
   admin password too.
 
+- **The room client store is the ACL store.** `room.MemoryClientStore` is now
+  an alias of `acl.MemoryStoreOf[ClientInfo, *ClientInfo]`, `room.ClientStore`
+  of `acl.StoreOf[*ClientInfo]`, and `room.Option` of `acl.Option`.
+  `room.ErrClientsFull` and `ErrClientNotFound` are the `acl` errors, so the
+  full-store message is now `client store is full`.
+
+  *Migration:* a custom `ClientStore` keeps compiling and should return the
+  `room` errors as before. An `Option` written by hand as a
+  `func(*MemoryClientStore)` has to use `room.WithPersistence` or
+  `acl.WithPersistFilter` instead.
+
 ### Security
 
 - **Repeaters now refuse replayed CLI commands and requests.** The repeater
@@ -113,6 +124,13 @@ contain breaking changes; those are called out explicitly below.
 - **Shared CLI keys in `device/cli`**, the parts of firmware's CommonCLI both
   roles register: `RouterKeys`, `AdvertIntervalKeys`, `MultiAcksKey`,
   `PasswordKeys`, `IdentityKeys`, `RegionCommand` and `FormatClock`.
+- **Generic ACL store**: `acl.StoreOf`, `MemoryStoreOf` and
+  `NewMemoryStoreOf` hold any struct that embeds `acl.Client`, found through
+  `acl.Entry` and the new `Client.ACLClient`. `acl.WithPersistFilter` picks
+  which clients are saved; `acl.SavedByDefault` is firmware's rule.
+- **`acl.ApplyPermissions`, `acl.SyncPeers` and `acl.RecordPath`**, the
+  `setperm`, peer table and PATH handling both roles share.
+- `room.Server.HandleContactPathUpdated`, which `RoomNode` wires up.
 - **Room server `ro.password`**, with `room.ServerConfig.ReadOnlyPassword`
   behind it. As in firmware's room server it is not used at login; it only
   has to differ from the admin and room passwords.
@@ -183,6 +201,22 @@ contain breaking changes; those are called out explicitly below.
 - **Minus signs typed as U+2212** are accepted for `lat` and `lon` on the
   repeater as well as the room server.
 
+- **The repeater saves read-only and read-write clients**, not just admins.
+  Firmware's `ClientACL::save` skips only guests and shared logins. The room
+  server still saves only admins, as firmware's does.
+- **Clients loaded from persistence start with no activity**, as in firmware,
+  so they are the first non-admins evicted until they are heard from again.
+- **A client's route is saved with its ACL entry.** A PATH packet now updates
+  the client's entry, which persists it and marks the client active, and a
+  restored client's peer entry starts with that route. The room server's
+  `HandlePath` no longer copies the route; `HandleContactPathUpdated` does, for
+  every PATH rather than only those with an unknown payload.
+- **A direct login to a repeater keeps the client's saved route.** Only a
+  flooded login resets it, as in firmware. The room server now resets the
+  saved route on a flooded login as well as the peer's.
+- **`setperm` updates the peer table at once**, so a client it adds can send
+  commands straight away and one it removes can't. On the room server it also
+  clears `Shared`, as on the repeater.
 ### Deprecated
 
 - **`router.Config.DefaultReplyScope`.** It stood in for firmware's

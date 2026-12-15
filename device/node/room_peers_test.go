@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/binary"
 	"path/filepath"
@@ -159,5 +160,38 @@ func TestRoomPeers_PersistedAdminPosts(t *testing.T) {
 	n2.base.processPacket(buildRoomTxt(t, n2, client, "hello"), transport.PacketSourceMQTT)
 	if *texts != 1 {
 		t.Fatal("restored admin's post did not decrypt")
+	}
+}
+
+// A route learned from a PATH is saved with the client, and restored to its
+// peer entry after a restart. A flood login drops it.
+func TestRoomPeers_PersistedPathRestored(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "clients.json")
+	kp, _ := crypto.GenerateKeyPair()
+	client, _ := crypto.GenerateKeyPair()
+
+	fs := acl.NewFileStore(path)
+	n := newPeersTestRoom(t, kp, room.NewMemoryClientStore(20, room.WithPersistence(fs)))
+	n.base.processPacket(buildRoomLogin(t, n, client, 100, "adminpw"), transport.PacketSourceMQTT)
+	route := []byte{0x31, 0x32}
+	n.dispatchToServer(&event.ContactPathUpdated{
+		Contact: &contact.ContactInfo{ID: clientID(client), OutPathLen: 2, OutPath: route},
+	})
+	if err := fs.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	clients := room.NewMemoryClientStore(20, room.WithPersistence(acl.NewFileStore(path)))
+	n2 := newPeersTestRoom(t, kp, clients)
+	peer := n2.base.Contacts().GetByPubKey(clientID(client))
+	if peer == nil || peer.OutPathLen != 2 || !bytes.Equal(peer.OutPath, route) {
+		t.Fatalf("restored peer = %+v, want path %x", peer, route)
+	}
+
+	flood := buildRoomLogin(t, n2, client, 200, "adminpw")
+	flood.Header = flood.Header&^codec.PHRouteMask | codec.RouteTypeFlood
+	n2.base.processPacket(flood, transport.PacketSourceMQTT)
+	if c := clients.GetClient(clientID(client)); c.OutPathLen != acl.PathUnknown {
+		t.Errorf("after a flood login path len = %d, want unknown", c.OutPathLen)
 	}
 }

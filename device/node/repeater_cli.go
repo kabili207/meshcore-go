@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/device/acl"
 	"github.com/kabili207/meshcore-go/device/advert"
@@ -201,36 +200,10 @@ func (n *RepeaterNode) cliSetPerm(args []string) string {
 	if errMsg != "" {
 		return errMsg
 	}
-
-	// Firmware ClientACL::applyPermissions: the guest role deletes the client
-	// (a key prefix will do), any other role adds or updates it (full key only).
-	var matched *acl.Client
-	n.acl.ForEach(func(c *acl.Client) bool {
-		if matchesPrefix(c.ID[:], key) {
-			matched = c
-			return false
-		}
-		return true
-	})
-	if perm&codec.PermACLRoleMask == codec.PermACLGuest {
-		if matched == nil {
-			return "Err - invalid params"
-		}
-		_ = n.acl.RemoveClient(matched.ID)
-		return "OK"
-	}
-	if len(key) < len(core.MeshCoreID{}) {
+	if !acl.ApplyPermissions(n.acl, key, perm) {
 		return "Err - invalid params"
 	}
-	if matched != nil {
-		matched.Permissions = perm
-		matched.Shared = false
-		_ = n.acl.UpdateClient(matched)
-		return "OK"
-	}
-	if _, err := n.acl.AddClient(&acl.Client{ID: core.MeshCoreID(key), Permissions: perm, OutPathLen: acl.PathUnknown}); err != nil {
-		return "Err - invalid params"
-	}
+	n.syncPeers()
 	return "OK"
 }
 

@@ -326,6 +326,9 @@ func TestLogin_AdminPassword(t *testing.T) {
 	if client.Role() != codec.PermACLAdmin {
 		t.Errorf("expected admin role (%d), got %d", codec.PermACLAdmin, client.Role())
 	}
+	if client.OutPathLen != acl.PathUnknown {
+		t.Errorf("new client path len = %d, want unknown", client.OutPathLen)
+	}
 
 	// Should have sent a login response
 	if h.transport.sentCount() == 0 {

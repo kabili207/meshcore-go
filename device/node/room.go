@@ -239,6 +239,8 @@ func (n *RoomNode) dispatchToServer(evt any) {
 		n.server.HandleRequest(e)
 	case *event.PathReceived:
 		n.server.HandlePath(e)
+	case *event.ContactPathUpdated:
+		n.server.HandleContactPathUpdated(e)
 	case *event.AdvertReceived:
 		n.server.HandleAdvertReceived(e)
 	}

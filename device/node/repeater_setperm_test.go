@@ -45,5 +45,8 @@ func TestRepeaterSetPerm(t *testing.T) {
 		case c != nil && c.Permissions&codec.PermACLRoleMask == codec.PermACLAdmin && c.OutPathLen != 0xFF:
 			t.Errorf("new client path len = %d, want unknown", c.OutPathLen)
 		}
+		if peer := n.base.Contacts().GetByPubKey(id); (peer != nil) != (c != nil) {
+			t.Errorf("after %q peer present = %v, want %v", s.cmd, peer != nil, c != nil)
+		}
 	}
 }

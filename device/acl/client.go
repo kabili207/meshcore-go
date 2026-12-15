@@ -46,6 +46,10 @@ type Client struct {
 	Shared bool
 }
 
+// ACLClient returns c, so *Client satisfies Entry, as does a pointer to any
+// struct that embeds Client.
+func (c *Client) ACLClient() *Client { return c }
+
 // Role returns the client's ACL role (lower 2 bits of Permissions).
 func (c *Client) Role() uint8 {
 	return c.Permissions & codec.PermACLRoleMask

@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 
-	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/device/acl"
 	"github.com/kabili207/meshcore-go/device/contact"
@@ -29,6 +28,8 @@ func (n *RepeaterNode) dispatchEvents(evt any) {
 		n.handleCLIMessage(e)
 	case *event.AdvertReceived:
 		n.recordNeighbor(e)
+	case *event.ContactPathUpdated:
+		acl.RecordPath(n.acl, e.Contact.ID, e.Contact.OutPathLen, e.Contact.OutPath, n.base.Clock().GetCurrentTime())
 	case *event.PacketReceived:
 		// CONTROL packets (node discovery) arrive via the catch-all event.
 		if e.RawPacket != nil && e.RawPacket.PayloadType() == codec.PayloadTypeControl {
@@ -81,11 +82,19 @@ func (n *RepeaterNode) handleLogin(evt *event.AnonRequestReceived) {
 		}
 	}
 
+	// A flood-routed login means any stored direct path may be stale; reset it so
+	// the path is rediscovered (firmware sets out_path_len to UNKNOWN here).
+	outPathLen, outPath := acl.PathUnknown, []byte(nil)
+	if existing != nil && !evt.Reply.HasFloodPath() {
+		outPathLen, outPath = existing.OutPathLen, existing.OutPath
+	}
+
 	nowTS := n.base.Clock().GetCurrentTime()
 	if _, err := n.acl.AddClient(&acl.Client{
 		ID:               senderID,
 		Permissions:      uint8(perm),
-		OutPathLen:       acl.PathUnknown,
+		OutPathLen:       outPathLen,
+		OutPath:          outPath,
 		LastTimestamp:    senderTimestamp,
 		LastReqTimestamp: lastReq,
 		LastActivity:     nowTS,
@@ -98,8 +107,6 @@ func (n *RepeaterNode) handleLogin(evt *event.AnonRequestReceived) {
 	// The login may have evicted another client, so resync rather than just add.
 	n.syncPeers()
 
-	// A flood-routed login means any stored direct path may be stale; reset it so
-	// the path is rediscovered (firmware sets out_path_len to UNKNOWN here).
 	if evt.Reply.HasFloodPath() {
 		if ct := n.base.Contacts().GetByPubKey(senderID); ct != nil {
 			ct.OutPathLen = contact.PathUnknown
@@ -115,35 +122,11 @@ func (n *RepeaterNode) handleLogin(evt *event.AnonRequestReceived) {
 	}
 }
 
-// syncPeers makes the peer table hold exactly the ACL's clients. Firmware's
-// repeater looks peers up in its ACL (searchPeersByHash), so only logged-in
-// clients can send it addressed packets, and adverts never crowd them out.
+// syncPeers makes the peer table hold exactly the ACL's clients.
 func (n *RepeaterNode) syncPeers() {
-	peers := n.base.Contacts()
-	var stale []core.MeshCoreID
-	peers.ForEach(func(ct *contact.ContactInfo) bool {
-		if n.acl.GetClient(ct.ID) == nil {
-			stale = append(stale, ct.ID)
-		}
-		return true
-	})
-	for _, id := range stale {
-		_ = peers.RemoveContact(id)
+	if err := acl.SyncPeers(n.acl, n.base.Contacts(), n.base.Clock().GetCurrentTime()); err != nil {
+		n.log.Warn("failed to add ACL clients as peers", "error", err)
 	}
-
-	nowTS := n.base.Clock().GetCurrentTime()
-	n.acl.ForEach(func(c *acl.Client) bool {
-		if peers.GetByPubKey(c.ID) == nil {
-			if _, err := peers.AddContact(&contact.ContactInfo{
-				ID:         c.ID,
-				OutPathLen: contact.PathUnknown,
-				LastMod:    nowTS,
-			}); err != nil {
-				n.log.Warn("failed to add ACL client as peer", "peer", c.ID.String(), "error", err)
-			}
-		}
-		return true
-	})
 }
 
 // buildRepeaterLoginResponse builds the 13-byte login-OK response. The admin flag
