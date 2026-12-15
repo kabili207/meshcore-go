@@ -4,9 +4,11 @@ import (
 	"crypto/ed25519"
 	"testing"
 
+	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
 	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/device/room"
+	"github.com/kabili207/meshcore-go/transport"
 )
 
 // newTestRoom builds a minimal RoomNode through NewRoom, the same path
@@ -82,5 +84,58 @@ func TestRoomNode_DoesNotForwardByDefault(t *testing.T) {
 	}
 	if !rn.base.Router.GetForwardPackets() {
 		t.Error("explicit ForwardPackets=true was not honored")
+	}
+}
+
+// The room server's name key and the advert builder share one AppData, so a
+// configured name shows in "get name" and a CLI change reaches the next advert.
+func TestNewRoom_NameSharedWithAdvert(t *testing.T) {
+	kp, err := crypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := NewRoom(RoomConfig{
+		PrivateKey: ed25519.PrivateKey(kp.PrivateKey),
+		Name:       "AdvertName",
+		Room:       room.ServerConfig{Clients: room.NewMemoryClientStore(4), Posts: room.NewMemoryPostStore(4)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := n.Server()
+	if got := srv.ExecuteCLI("get name"); got != "AdvertName" {
+		t.Errorf("get name = %q, want AdvertName", got)
+	}
+	if got := srv.ExecuteCLI("set name Renamed"); got != "OK" {
+		t.Fatalf("set name = %q", got)
+	}
+
+	ct := &captureTransport{}
+	n.base.Router.AddTransport(ct, transport.PacketSourceMQTT)
+	n.AdvertScheduler().SendNow(false)
+	sent := ct.snapshot()
+	if len(sent) != 1 {
+		t.Fatalf("sent %d packets, want the advert", len(sent))
+	}
+	adv, err := codec.ParseAdvertPayload(sent[0].Payload)
+	if err != nil || adv.AppData == nil || adv.AppData.Name != "Renamed" {
+		t.Errorf("advert = %+v, %v; want name Renamed", adv, err)
+	}
+}
+
+// Firmware's room server defaults to af 1.0, txdelay 0.5 and direct.txdelay 0.2,
+// and has the txdelay keys through CommonCLI.
+func TestNewRoom_RadioDefaults(t *testing.T) {
+	srv := newTestRoom(t).Server()
+	for key, want := range map[string]string{"af": "1.0", "txdelay": "0.5", "direct.txdelay": "0.1999999"} { // firmware's ftoa of 0.2f
+		if got, ok := srv.GetConfig(key); !ok || got != want {
+			t.Errorf("%s = %q (%v), want %q", key, got, ok, want)
+		}
+	}
+	if got := srv.ExecuteCLI("set ro.password guestpw"); got != "OK" {
+		t.Errorf("set ro.password = %q", got)
+	}
+	if got := srv.ExecuteCLI("password guestpw"); got != "Error: must differ from guest and ro passwords" {
+		t.Errorf("password clashing with ro = %q", got)
 	}
 }

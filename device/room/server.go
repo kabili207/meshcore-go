@@ -11,6 +11,7 @@ package room
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"github.com/kabili207/meshcore-go/core/clock"
@@ -38,6 +39,10 @@ type ServerConfig struct {
 	// If empty, guest login falls back to ReadOnly (if AllowReadOnly is true).
 	GuestPassword string
 
+	// ReadOnlyPassword backs the "ro.password" CLI key. As in firmware's room
+	// server, it isn't used at login; it only has to differ from the others.
+	ReadOnlyPassword string
+
 	// AllowReadOnly grants PermACLReadOnly to clients that don't provide
 	// a matching password (open room).
 	AllowReadOnly bool
@@ -61,7 +66,7 @@ type ServerConfig struct {
 	// DefaultStatsProvider implements this interface.
 	PostCounter PostCounter
 
-	// Name is the server's display name, returned by the "get name" CLI command.
+	// Name, Lat and Lon seed AppData when it is nil.
 	Name string
 
 	// Version overrides the entire "ver" CLI reply verbatim. Leave it empty to
@@ -83,16 +88,17 @@ type ServerConfig struct {
 	// CLI key. Stored for the app to consume; not applied by the library.
 	OwnerInfo string
 
-	// Radio settings (opaque strings for software nodes without hardware).
-	RadioFreq  string // frequency in MHz (e.g., "915.0")
-	RadioBW    string // bandwidth in kHz (e.g., "250.0")
-	RadioSF    string // spreading factor (e.g., "12")
-	RadioCR    string // coding rate (e.g., "8")
+	// Deprecated: set the radio on the Router. When all four parse, NewServer
+	// applies them to it; the CLI's radio keys read and write the Router.
+	RadioFreq  string
+	RadioBW    string // Deprecated: see RadioFreq.
+	RadioSF    string // Deprecated: see RadioFreq.
+	RadioCR    string // Deprecated: see RadioFreq.
 	RadioModel string // Deprecated: no longer reported; "get radio" returns freq,bw,sf,cr as firmware does.
 
 	// AppData is a pointer to the AdvertAppData used by the advert builder.
-	// CLI set commands for name/lat/lon update this directly so subsequent
-	// advertisements reflect the changes. May be nil.
+	// The name, lat and lon CLI keys read and update it, so later adverts pick
+	// up a change. When nil, NewServer builds one from Name, Lat and Lon.
 	AppData *codec.AdvertAppData
 
 	// OnSettingChanged is called after a CLI set command successfully updates
@@ -230,6 +236,15 @@ func NewServer(cfg ServerConfig) *Server {
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if cfg.AppData == nil {
+		cfg.AppData = &codec.AdvertAppData{NodeType: codec.NodeTypeRoom, Name: cfg.Name, Lat: cfg.Lat, Lon: cfg.Lon}
+	}
+	if cfg.Router != nil {
+		radio := strings.Join([]string{cfg.RadioFreq, cfg.RadioBW, cfg.RadioSF, cfg.RadioCR}, ",")
+		if freq, bw, sf, cr, ok := cli.ParseRadio(radio); ok {
+			cfg.Router.SetRadio(router.RadioParams{FrequencyMHz: freq, BandwidthKHz: bw, SpreadingFactor: sf, CodingRate: cr})
+		}
 	}
 	s := &Server{
 		cfg: cfg,

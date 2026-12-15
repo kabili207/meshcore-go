@@ -109,24 +109,25 @@ func TestRepeaterCLI_PasswordsMustDiffer(t *testing.T) {
 		cmd  string
 		want string
 	}{
-		{"set ro.password adminpw", "Error: " + errPasswordClash.Error()},
-		{"set ro.password guestpw", "Error: " + errPasswordClash.Error()},
-		{"set guest.password ropw", "Error: " + errPasswordClash.Error()},
-		{"set guest.password adminpw", "Error: " + errPasswordClash.Error()},
-		{"password ropw", "Error: " + errPasswordClash.Error()},
-		{"password guestpw", "Error: " + errPasswordClash.Error()},
+		{"set ro.password adminpw", "Error: must differ from admin and guest passwords"},
+		{"set ro.password guestpw", "Error: must differ from admin and guest passwords"},
+		{"set guest.password ropw", "Error: must differ from admin and ro passwords"},
+		{"set guest.password adminpw", "Error: must differ from admin and ro passwords"},
+		{"password ropw", "Error: must differ from guest and ro passwords"},
+		{"password guestpw", "Error: must differ from guest and ro passwords"},
 		{"set ro.password newro", "OK"},
 		{"get ro.password", "newro"},
 		{"set ro.password", "OK"},
 		{"get ro.password", ""},
-		{"set guest.password", "Error: missing value"},
+		{"set guest.password", "OK"}, // clears it, as firmware's "set guest.password " does
+		{"get guest.password", ""},
 	}
 	for _, tt := range tests {
 		if got := n.cli.Execute(tt.cmd); got != tt.want {
 			t.Errorf("%q = %q, want %q", tt.cmd, got, tt.want)
 		}
 	}
-	if n.auth.AdminPassword != "adminpw" || n.auth.GuestPassword != "guestpw" {
-		t.Errorf("passwords changed by rejected commands: %+v", n.auth)
+	if n.auth.AdminPassword != "adminpw" {
+		t.Errorf("admin password changed by rejected commands: %+v", n.auth)
 	}
 }

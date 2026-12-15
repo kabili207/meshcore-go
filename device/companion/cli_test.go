@@ -36,7 +36,7 @@ func TestRunCLICommand(t *testing.T) {
 		{"set name bad:name", "Error, bad chars"},
 		{"get name", "> Hub One"},
 		{"board", "meshcore-go"},
-		{"get radio", "> 915.0,250.0,11,5"},
+		{"get radio", "> 915.0,250,11,5"},
 		{"get freq", "> 915.0"},
 		{"get tx", "> 22"},
 		{"get tz.offset", "> 0.0"},

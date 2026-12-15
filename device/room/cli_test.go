@@ -155,11 +155,12 @@ func TestRoomCLI_NodeHooks(t *testing.T) {
 		SetMultiAcks:           func(v int) { acks = v },
 	})
 
-	if got := h.server.executeCLI("get advert.interval"); got != "1" {
-		t.Errorf("get advert.interval = %q, want 1", got)
+	// Firmware shows the local interval in minutes but stores 2-minute units.
+	if got := h.server.executeCLI("get advert.interval"); got != "2" {
+		t.Errorf("get advert.interval = %q, want 2", got)
 	}
-	if got := h.server.executeCLI("set advert.interval 5"); got != "OK" || local != 5 {
-		t.Errorf("set advert.interval = %q (local=%d), want OK/5", got, local)
+	if got := h.server.executeCLI("set advert.interval 120"); got != "OK" || local != 60 {
+		t.Errorf("set advert.interval 120 = %q (local=%d), want OK/60", got, local)
 	}
 	if got := h.server.executeCLI("set flood.advert.interval 12"); got != "OK" || flood != 12 {
 		t.Errorf("set flood.advert.interval = %q (flood=%d), want OK/12", got, flood)
@@ -167,8 +168,15 @@ func TestRoomCLI_NodeHooks(t *testing.T) {
 	if got := h.server.executeCLI("set multi.acks 2"); got != "OK" || acks != 2 {
 		t.Errorf("set multi.acks = %q (acks=%d), want OK/2", got, acks)
 	}
-	if got := h.server.executeCLI("set advert.interval nope"); !strings.Contains(got, "0-255") {
-		t.Errorf("set advert.interval nope = %q, want range error", got)
+	for _, cmd := range []string{"set advert.interval nope", "set advert.interval 59", "set advert.interval 242"} {
+		if got := h.server.executeCLI(cmd); got != "Error: interval range is 60-240 minutes" {
+			t.Errorf("%s = %q, want range error", cmd, got)
+		}
+	}
+	for _, cmd := range []string{"set flood.advert.interval 2", "set flood.advert.interval 169"} {
+		if got := h.server.executeCLI(cmd); got != "Error: interval range is 3-168 hours" {
+			t.Errorf("%s = %q, want range error", cmd, got)
+		}
 	}
 	if got := h.server.executeCLI("set multi.acks -1"); !strings.Contains(got, "non-negative") {
 		t.Errorf("set multi.acks -1 = %q, want non-negative error", got)
@@ -223,8 +231,8 @@ func TestRoomCLI_Callbacks(t *testing.T) {
 
 func TestRoomCLI_Password(t *testing.T) {
 	h := newTestHarness(t)
-	if got := h.server.executeCLI("password hunter2"); got != "OK" {
-		t.Errorf("password = %q, want OK", got)
+	if got := h.server.executeCLI("password hunter2"); got != "password now: hunter2" {
+		t.Errorf("password = %q, want firmware's echo", got)
 	}
 	if h.server.cfg.AdminPassword != "hunter2" {
 		t.Errorf("AdminPassword = %q, want hunter2", h.server.cfg.AdminPassword)
@@ -394,8 +402,11 @@ func TestRoomCLI_Radio(t *testing.T) {
 	if got := h.server.executeCLI("set radio 869.618,62.5,8,5"); got != "OK" {
 		t.Fatalf("set radio = %q", got)
 	}
-	if got := h.server.executeCLI("get radio"); got != "869.618,62.5,8,5" {
+	if got := h.server.executeCLI("get radio"); got != "869.6179809,62.5,8,5" {
 		t.Errorf("get radio = %q", got)
+	}
+	if p := h.router.Radio(); p.FrequencyMHz != 869.618 || p.BandwidthKHz != 62.5 || p.SpreadingFactor != 8 || p.CodingRate != 5 {
+		t.Errorf("router radio = %+v, want the new settings", p)
 	}
 	if got := h.server.executeCLI("get sf"); got != "8" {
 		t.Errorf("get sf = %q, want 8", got)
@@ -405,8 +416,11 @@ func TestRoomCLI_Radio(t *testing.T) {
 			t.Errorf("set radio %s = %q", bad, got)
 		}
 	}
-	if got := h.server.executeCLI("get radio"); got != "869.618,62.5,8,5" {
+	if got := h.server.executeCLI("get radio"); got != "869.6179809,62.5,8,5" {
 		t.Errorf("get radio after bad sets = %q", got)
+	}
+	if got := h.server.executeCLI("set cr 7"); got != "OK" || h.router.Radio().CodingRate != 7 {
+		t.Errorf("set cr 7 = %q, router CR %d", got, h.router.Radio().CodingRate)
 	}
 }
 

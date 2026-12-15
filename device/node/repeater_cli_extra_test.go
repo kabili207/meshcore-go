@@ -134,14 +134,15 @@ func TestRepeaterCLI_FloodCaps(t *testing.T) {
 func TestRepeaterCLI_AdvertIntervals(t *testing.T) {
 	n, _ := newTestRepeater(t, "adminpw", "guestpw")
 
-	if got := n.cli.Execute("set advert.interval 3"); got != "OK" {
+	// Minutes on the CLI, 2-minute units in the scheduler, as in firmware.
+	if got := n.cli.Execute("set advert.interval 90"); got != "OK" {
 		t.Fatalf("set advert.interval = %q, want OK", got)
 	}
-	if got := n.cli.Execute("get advert.interval"); got != "3" {
-		t.Errorf("get advert.interval = %q, want 3", got)
+	if got := n.cli.Execute("get advert.interval"); got != "90" {
+		t.Errorf("get advert.interval = %q, want 90", got)
 	}
-	if got := n.advertSched.LocalInterval(); got != 3 {
-		t.Errorf("LocalInterval = %d, want 3", got)
+	if got := n.advertSched.LocalInterval(); got != 45 {
+		t.Errorf("LocalInterval = %d, want 45", got)
 	}
 
 	if got := n.cli.Execute("set flood.advert.interval 6"); got != "OK" {
@@ -151,8 +152,8 @@ func TestRepeaterCLI_AdvertIntervals(t *testing.T) {
 		t.Errorf("FloodInterval = %d, want 6", got)
 	}
 	// Setting one interval must not disturb the other.
-	if got := n.advertSched.LocalInterval(); got != 3 {
-		t.Errorf("LocalInterval after flood set = %d, want 3", got)
+	if got := n.advertSched.LocalInterval(); got != 45 {
+		t.Errorf("LocalInterval after flood set = %d, want 45", got)
 	}
 }
 

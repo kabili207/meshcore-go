@@ -108,7 +108,7 @@ func (s *Server) cliCommand(command string) (string, bool) {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		return fmt.Sprintf("> %s,%s,%d,%d",
-			cli.Ftoa(float32(s.radioFreqKHz)/1000), cli.Ftoa(float32(s.radioBwHz)/1000),
+			cli.Ftoa(float32(s.radioFreqKHz)/1000), cli.Ftoa3(float32(s.radioBwHz)/1000),
 			s.radioSF, s.radioCR), true
 	case command == "get freq":
 		s.mu.RLock()

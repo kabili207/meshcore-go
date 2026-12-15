@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
@@ -32,11 +31,6 @@ func (s *Server) executeCLI(cmd string) string {
 
 // errRepeatDeprecated is firmware's refusal to turn on repeat for a room server.
 var errRepeatDeprecated = errors.New("repeat now deprecated")
-
-// errPasswordClash refuses an admin password equal to the guest password, or the
-// reverse: the admin password is checked first at login, so guests would get
-// admin. Firmware v1.19's CommonCLI.
-var errPasswordClash = errors.New("admin and guest passwords must differ")
 
 // ExecuteCLI runs a raw CLI command line against the room server's dispatcher
 // and returns the reply text, exactly as a remote admin command would, but
@@ -78,89 +72,27 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 	d := cli.New()
 
 	// --- Config keys ---
-	d.Key("name", cli.ConfigKey{
-		Get: func() string { return s.cfg.Name },
-		Set: func(v string) error {
-			if !codec.IsValidAdvertName(v) {
-				return cli.ErrBadNameChars
-			}
-			s.cfg.Name = v
-			if s.cfg.AppData != nil {
-				s.cfg.AppData.Name = v
-			}
-			return nil
-		},
-	})
-	d.Key("lat", cli.ConfigKey{
-		Get: func() string {
-			if s.cfg.Lat != nil {
-				return fmt.Sprintf("%f", *s.cfg.Lat)
-			}
-			return "0.000000"
-		},
-		Set: func(v string) error {
-			f, err := strconv.ParseFloat(normalizeNumber(v), 64)
-			if err != nil {
-				return errors.New("bad latitude")
-			}
-			s.cfg.Lat = &f
-			if s.cfg.AppData != nil {
-				s.cfg.AppData.Lat = &f
-			}
-			return nil
-		},
-	})
-	d.Key("lon", cli.ConfigKey{
-		Get: func() string {
-			if s.cfg.Lon != nil {
-				return fmt.Sprintf("%f", *s.cfg.Lon)
-			}
-			return "0.000000"
-		},
-		Set: func(v string) error {
-			f, err := strconv.ParseFloat(normalizeNumber(v), 64)
-			if err != nil {
-				return errors.New("bad longitude")
-			}
-			s.cfg.Lon = &f
-			if s.cfg.AppData != nil {
-				s.cfg.AppData.Lon = &f
-			}
-			return nil
-		},
-	})
-	d.Key("freq", cli.ConfigKey{
-		Get: func() string { return s.cfg.RadioFreq },
-		Set: func(v string) error { s.cfg.RadioFreq = v; return nil },
-	})
-	d.Key("bw", cli.ConfigKey{
-		Get: func() string { return s.cfg.RadioBW },
-		Set: func(v string) error { s.cfg.RadioBW = v; return nil },
-	})
-	d.Key("sf", cli.ConfigKey{
-		Get: func() string { return s.cfg.RadioSF },
-		Set: func(v string) error { s.cfg.RadioSF = v; return nil },
-	})
-	d.Key("cr", cli.ConfigKey{
-		Get: func() string { return s.cfg.RadioCR },
-		Set: func(v string) error { s.cfg.RadioCR = v; return nil },
-	})
-	d.Key("radio", cli.ConfigKey{
-		Get: func() string {
-			return strings.Join([]string{s.cfg.RadioFreq, s.cfg.RadioBW, s.cfg.RadioSF, s.cfg.RadioCR}, ",")
-		},
-		Set: s.setRadio,
-	})
-	d.Key("guest.password", cli.ConfigKey{
-		Get: func() string { return s.cfg.GuestPassword },
-		Set: func(v string) error {
-			if v != "" && v == s.cfg.AdminPassword {
-				return errPasswordClash
-			}
-			s.cfg.GuestPassword = v
-			return nil
-		},
-	})
+	cli.IdentityKeys(d, s.cfg.AppData)
+	if r := s.cfg.Router; r != nil {
+		cli.RouterKeys(d, r)
+		s.radioPartKeys(d, r)
+		d.Key("repeat", cli.ConfigKey{
+			Get: func() string {
+				if r.GetForwardPackets() {
+					return "on"
+				}
+				return "off"
+			},
+			Set: func(v string) error {
+				if v != "off" {
+					return errRepeatDeprecated
+				}
+				r.SetForwardPackets(false)
+				return nil
+			},
+		})
+	}
+	cli.PasswordKeys(d, cli.Passwords{Admin: &s.cfg.AdminPassword, Guest: &s.cfg.GuestPassword, ReadOnly: &s.cfg.ReadOnlyPassword})
 	d.Key("allow.read.only", cli.ConfigKey{
 		Get: func() string {
 			if s.cfg.AllowReadOnly {
@@ -180,58 +112,6 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 			return nil
 		},
 	})
-	d.Key("path.hash.mode", cli.ConfigKey{
-		Get: func() string { return fmt.Sprintf("%d", s.cfg.Router.GetPathHashMode()) },
-		Set: func(v string) error {
-			mode, err := strconv.ParseUint(v, 10, 8)
-			if err != nil || mode > 2 {
-				return errors.New("expected 0, 1, or 2")
-			}
-			s.cfg.Router.SetPathHashMode(uint8(mode))
-			return nil
-		},
-	})
-	d.Key("repeat", cli.ConfigKey{
-		Get: func() string {
-			if s.cfg.Router.GetForwardPackets() {
-				return "on"
-			}
-			return "off"
-		},
-		Set: func(v string) error {
-			if v != "off" {
-				return errRepeatDeprecated
-			}
-			s.cfg.Router.SetForwardPackets(false)
-			return nil
-		},
-	})
-	d.Key("loop.detect", cli.ConfigKey{
-		Get: func() string { return router.LoopDetectName(s.cfg.Router.GetLoopDetect()) },
-		Set: func(v string) error {
-			level, ok := router.ParseLoopDetectLevel(v)
-			if !ok {
-				return errors.New("expected off/minimal/moderate/strict")
-			}
-			s.cfg.Router.SetLoopDetect(level)
-			return nil
-		},
-	})
-	d.Key("flood.max", cli.ConfigKey{
-		Get: func() string { return strconv.Itoa(s.cfg.Router.GetMaxFloodHops()) },
-		Set: func(v string) error { return setHops(v, s.cfg.Router.SetMaxFloodHops) },
-	})
-	d.Key("flood.max.advert", cli.ConfigKey{
-		Get: func() string { return strconv.Itoa(s.cfg.Router.GetMaxAdvertFloodHops()) },
-		Set: func(v string) error { return setHops(v, s.cfg.Router.SetMaxAdvertFloodHops) },
-	})
-	d.Key("flood.max.unscoped", cli.ConfigKey{
-		Get: func() string { return strconv.Itoa(s.cfg.Router.GetMaxUnscopedFloodHops()) },
-		Set: func(v string) error { return setHops(v, s.cfg.Router.SetMaxUnscopedFloodHops) },
-	})
-	af, dutyCycle := cli.AirtimeKeys(s.cfg.Router.GetAirtimeFactor, s.cfg.Router.SetAirtimeFactor)
-	d.Key("af", af)
-	d.Key("dutycycle", dutyCycle)
 	d.Key("owner.info", cli.ConfigKey{
 		Get: func() string { return s.cfg.OwnerInfo },
 		Set: func(v string) error { s.cfg.OwnerInfo = v; return nil },
@@ -239,48 +119,19 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 
 	// Advert interval keys are only registered when the node wired scheduler
 	// hooks (RoomNode does; a bare Server does not).
-	if s.cfg.GetLocalAdvertInterval != nil && s.cfg.SetLocalAdvertInterval != nil {
-		d.Key("advert.interval", cli.ConfigKey{
-			Get: func() string { return strconv.Itoa(int(s.cfg.GetLocalAdvertInterval())) },
-			Set: func(v string) error {
-				iv, err := parseInterval(v)
-				if err != nil {
-					return err
-				}
-				s.cfg.SetLocalAdvertInterval(iv)
-				return nil
-			},
-		})
-	}
-	if s.cfg.GetFloodAdvertInterval != nil && s.cfg.SetFloodAdvertInterval != nil {
-		d.Key("flood.advert.interval", cli.ConfigKey{
-			Get: func() string { return strconv.Itoa(int(s.cfg.GetFloodAdvertInterval())) },
-			Set: func(v string) error {
-				iv, err := parseInterval(v)
-				if err != nil {
-					return err
-				}
-				s.cfg.SetFloodAdvertInterval(iv)
-				return nil
-			},
-		})
+	if s.cfg.GetLocalAdvertInterval != nil && s.cfg.SetLocalAdvertInterval != nil &&
+		s.cfg.GetFloodAdvertInterval != nil && s.cfg.SetFloodAdvertInterval != nil {
+		local, flood := cli.AdvertIntervalKeys(s.cfg.GetLocalAdvertInterval, s.cfg.SetLocalAdvertInterval,
+			s.cfg.GetFloodAdvertInterval, s.cfg.SetFloodAdvertInterval)
+		d.Key("advert.interval", local)
+		d.Key("flood.advert.interval", flood)
 	}
 	if send := s.cfg.SendAdvert; send != nil {
 		d.Command("advert", func([]string) string { send(true); return "OK" })
 		d.Command("advert.zerohop", func([]string) string { send(false); return "OK" })
 	}
 	if s.cfg.GetMultiAcks != nil && s.cfg.SetMultiAcks != nil {
-		d.Key("multi.acks", cli.ConfigKey{
-			Get: func() string { return strconv.Itoa(s.cfg.GetMultiAcks()) },
-			Set: func(v string) error {
-				acks, err := strconv.Atoi(v)
-				if err != nil || acks < 0 {
-					return errors.New("expected a non-negative number")
-				}
-				s.cfg.SetMultiAcks(acks)
-				return nil
-			},
-		})
+		d.Key("multi.acks", cli.MultiAcksKey(s.cfg.GetMultiAcks, s.cfg.SetMultiAcks))
 	}
 
 	// --- Read-only keys ---
@@ -296,7 +147,9 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 	d.Key("acl", cli.ConfigKey{Get: func() string { return s.cliACL() }})
 
 	// --- Commands ---
-	d.Command("clock", func(args []string) string { return s.cliClock(args) })
+	// "clock sync" just reports the time too: the host clock is authoritative,
+	// and setting it is opt-in through "time <epoch>" and OnSetClock.
+	d.Command("clock", func([]string) string { return cli.FormatClock(s.cfg.Clock.GetCurrentTime()) })
 	d.Command("time", func(args []string) string { return cli.SetClock(s.cfg.OnSetClock, args) })
 	d.Command("reboot", func([]string) string { return cli.Reboot(s.cfg.OnReboot) })
 	// Firmware matches "ver" as a 3-char prefix, so "ver" and "version" both hit
@@ -304,9 +157,10 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 	// full command word.
 	d.Command("ver", func([]string) string { return s.cliVer() })
 	d.Command("version", func([]string) string { return s.cliVer() })
-	d.Command("password", func(args []string) string { return s.cliPassword(args) })
 	d.Command("setperm", func(args []string) string { return s.cliSetPerm(args) })
-	d.Command("region", func(args []string) string { return s.cliRegion(args) })
+	d.Command("region", func(args []string) string {
+		return cli.RegionCommand(s.cfg.Router, s.cfg.OnRegionsChanged, args)
+	})
 	d.Command("stats-packets", func([]string) string { return s.cfg.Router.Counters().Snapshot().String() })
 	d.Command("stats-core", func([]string) string { return s.cliStatsCore() })
 	d.Command("stats-radio", func([]string) string { return "unsupported" })
@@ -327,37 +181,51 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 	return d
 }
 
-// --- Individual command implementations ---
-
-func (s *Server) cliClock([]string) string {
-	// "clock" and "clock sync" both just report the current time. We never let a
-	// remote client override our clock here (the host clock is authoritative);
-	// setting is opt-in via the "time <epoch>" command and OnSetClock.
-	t := time.Unix(int64(s.cfg.Clock.GetCurrentTime()), 0).UTC()
-	return fmt.Sprintf("%02d:%02d - %02d/%02d/%04d UTC",
-		t.Hour(), t.Minute(), t.Day(), t.Month(), t.Year())
-}
-
-// cliRegion handles "region ..." admin commands against the Router's RegionMap.
-// Requires a RegionMap to be configured on the Router; "region save" persistence
-// requires OnRegionsChanged. Edits assume packet handling is serialized (the
-// RegionMap is not internally synchronized with the router's receive path).
-func (s *Server) cliRegion(args []string) string {
-	if s.cfg.Router == nil {
-		return "Err - regions not enabled"
+// radioPartKeys registers freq, bw, sf and cr, which set one radio parameter
+// at a time. Firmware has only "radio", and "freq" over serial; these stay for
+// apps that saved them before the room's radio reached the router.
+func (s *Server) radioPartKeys(d *cli.Dispatcher, r *router.Router) {
+	part := func(get func(p router.RadioParams) string, set func(p *router.RadioParams, v string) bool) cli.ConfigKey {
+		return cli.ConfigKey{
+			Get: func() string { return get(r.Radio()) },
+			Set: func(v string) error {
+				p := r.Radio()
+				if !set(&p, v) {
+					return errors.New("invalid radio params")
+				}
+				r.SetRadio(p)
+				return nil
+			},
+		}
 	}
-	rm := s.cfg.Router.RegionMap()
-	if rm == nil {
-		return "Err - regions not enabled"
-	}
-
-	var save func() error
-	if s.cfg.OnRegionsChanged != nil {
-		save = func() error { return s.cfg.OnRegionsChanged(rm.MarshalBinary()) }
-	}
-	reply := rm.HandleCLICommand(args, save)
-	s.cfg.Router.RefreshDefaultScope()
-	return reply
+	d.Key("freq", part(
+		func(p router.RadioParams) string { return cli.Ftoa(float32(p.FrequencyMHz)) },
+		func(p *router.RadioParams, v string) bool {
+			f, err := strconv.ParseFloat(v, 64)
+			p.FrequencyMHz = f
+			return err == nil && f >= 150 && f <= 2500
+		}))
+	d.Key("bw", part(
+		func(p router.RadioParams) string { return cli.Ftoa3(float32(p.BandwidthKHz)) },
+		func(p *router.RadioParams, v string) bool {
+			f, err := strconv.ParseFloat(v, 64)
+			p.BandwidthKHz = f
+			return err == nil && f >= 7 && f <= 500
+		}))
+	d.Key("sf", part(
+		func(p router.RadioParams) string { return strconv.Itoa(int(p.SpreadingFactor)) },
+		func(p *router.RadioParams, v string) bool {
+			n, err := strconv.ParseUint(v, 10, 8)
+			p.SpreadingFactor = uint8(n)
+			return err == nil && n >= 5 && n <= 12
+		}))
+	d.Key("cr", part(
+		func(p router.RadioParams) string { return strconv.Itoa(int(p.CodingRate)) },
+		func(p *router.RadioParams, v string) bool {
+			n, err := strconv.ParseUint(v, 10, 8)
+			p.CodingRate = uint8(n)
+			return err == nil && n >= 5 && n <= 8
+		}))
 }
 
 func (s *Server) cliVer() string {
@@ -372,29 +240,6 @@ func (s *Server) cliStatsCore() string {
 	return fmt.Sprintf("clients=%d posts=%d", s.cfg.Clients.Count(), s.cfg.Posts.Count())
 }
 
-// parseInterval parses an advert interval byte in firmware units (0-255).
-func parseInterval(v string) (uint8, error) {
-	iv, err := strconv.ParseUint(v, 10, 8)
-	if err != nil {
-		return 0, errors.New("expected a number 0-255")
-	}
-	return uint8(iv), nil
-}
-
-// setHops parses a hop count of 0 to 64 and applies it via set. As in firmware,
-// 0 stops the matching floods from being forwarded at all.
-func setHops(v string, set func(int)) error {
-	hops, err := strconv.Atoi(v)
-	if err != nil || hops < 0 {
-		return errors.New("expected a non-negative number")
-	}
-	if hops > codec.MaxPathSize {
-		return errors.New("max 64")
-	}
-	set(hops)
-	return nil
-}
-
 // cliACL dumps the client table, one client per line as "<id> perms=<n>".
 func (s *Server) cliACL() string {
 	var b strings.Builder
@@ -406,33 +251,6 @@ func (s *Server) cliACL() string {
 		return "(no clients)"
 	}
 	return strings.TrimRight(b.String(), "\n")
-}
-
-// cliPassword changes the admin password. Firmware's "password" command sets the
-// admin password used for subsequent logins.
-func (s *Server) cliPassword(args []string) string {
-	if len(args) < 1 {
-		return "Error: usage: password <new>"
-	}
-	if args[0] == s.cfg.GuestPassword {
-		return "Error: " + errPasswordClash.Error()
-	}
-	s.cfg.AdminPassword = args[0]
-	return "OK"
-}
-
-// setRadio handles "set radio freq,bw,sf,cr" with firmware's range checks
-// (CommonRadioPrefs::handleCommand).
-func (s *Server) setRadio(v string) error {
-	if _, _, _, _, ok := cli.ParseRadio(v); !ok {
-		return errors.New("invalid radio params")
-	}
-	parts := strings.Split(v, ",")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
-	}
-	s.cfg.RadioFreq, s.cfg.RadioBW, s.cfg.RadioSF, s.cfg.RadioCR = parts[0], parts[1], parts[2], parts[3]
-	return nil
 }
 
 func (s *Server) cliSetPerm(args []string) string {
@@ -488,12 +306,6 @@ func (s *Server) cliClearStats() string {
 		resetter.ResetStats()
 	}
 	return "OK"
-}
-
-// normalizeNumber replaces Unicode minus sign (U+2212) with ASCII hyphen-minus.
-// Mobile apps sometimes send typographic characters in numeric input.
-func normalizeNumber(s string) string {
-	return strings.ReplaceAll(s, "\u2212", "-")
 }
 
 // matchesPubKeyPrefix returns true if fullKey starts with the given prefix.

@@ -151,29 +151,31 @@ func NewRoom(cfg RoomConfig) (*RoomNode, error) {
 	if roomCfg.Logger == nil {
 		roomCfg.Logger = logger
 	}
+	// The room server's name, lat and lon keys edit this, and the advert
+	// builder reads it, so a change shows up in the next advert.
+	if roomCfg.AppData == nil {
+		roomCfg.AppData = &codec.AdvertAppData{Name: cfg.Name, NodeType: nodeType, Lat: cfg.Lat, Lon: cfg.Lon}
+	}
+	// Firmware's room server defaults. A router the app configured keeps its
+	// own values.
+	if base.Router.GetAirtimeFactor() == 0 {
+		base.Router.SetAirtimeFactor(1)
+	}
+	if base.Router.GetTxDelayFactor() == 0 {
+		base.Router.SetTxDelayFactor(0.5)
+	}
+	if base.Router.GetDirectTxDelayFactor() == 0 {
+		base.Router.SetDirectTxDelayFactor(0.2)
+	}
 
 	srv := room.NewServer(roomCfg)
 	srv.SetSender(base) // BaseNode implements room.NodeSender
-
-	// Share the AppData pointer between the room server's CLI handlers and
-	// the advert builder so that "set name/lat/lon" commands take effect on
-	// subsequent advertisements. If the caller didn't supply AppData, fall
-	// back to the RoomConfig fields.
-	appData := roomCfg.AppData
-	if appData == nil {
-		appData = &codec.AdvertAppData{
-			Name:     cfg.Name,
-			NodeType: nodeType,
-			Lat:      cfg.Lat,
-			Lon:      cfg.Lon,
-		}
-	}
 
 	advertBuilder := advert.NewSelfAdvertBuilder(&advert.SelfAdvertConfig{
 		PrivateKey: cfg.PrivateKey,
 		PublicKey:  base.PublicKey(),
 		Clock:      clk,
-		AppData:    appData,
+		AppData:    roomCfg.AppData,
 	})
 
 	localInterval := cfg.AdvertLocalInterval

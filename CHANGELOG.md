@@ -32,6 +32,26 @@ contain breaking changes; those are called out explicitly below.
   console commands can't race packet handling or the telemetry push loop. It
   must not be called from an event handler, which already holds the lock.
 
+- **`advert.interval` is in minutes and `flood.advert.interval` is range
+  checked**, on the repeater and room server, as in firmware. `advert.interval`
+  takes 0 or 60 to 240 minutes and stores half that, in the scheduler's
+  2-minute units; `flood.advert.interval` takes 0 or 3 to 168 hours. Before,
+  both took the raw stored byte, so `set advert.interval 120` advertised every
+  240 minutes.
+
+  *Migration:* a saved `advert.interval` restored with `LoadConfig` is now
+  read as minutes. Saved values under 60 are refused and leave the default,
+  and larger ones advertise half as often as before.
+- **`password` is a saved setting.** On the repeater and room server it now
+  fires `OnSettingChanged("password", …)` and can be restored with
+  `LoadConfig`, so a remote password change survives a restart, as in
+  firmware. It replies `password now: <password>` instead of `OK`, takes every
+  word after the command rather than just the first, and like
+  `guest.password` and `ro.password` keeps at most 15 bytes.
+
+  *Migration:* an `OnSettingChanged` hook that saves every key now saves the
+  admin password too.
+
 ### Security
 
 - **Repeaters now refuse replayed CLI commands and requests.** The repeater
@@ -90,6 +110,13 @@ contain breaking changes; those are called out explicitly below.
   bytes, and `codec.AdvertPayload.RawAppData` keeps the app data as received,
   which `VerifyAdvert` now checks when set.
 
+- **Shared CLI keys in `device/cli`**, the parts of firmware's CommonCLI both
+  roles register: `RouterKeys`, `AdvertIntervalKeys`, `MultiAcksKey`,
+  `PasswordKeys`, `IdentityKeys`, `RegionCommand` and `FormatClock`.
+- **Room server `ro.password`**, with `room.ServerConfig.ReadOnlyPassword`
+  behind it. As in firmware's room server it is not used at login; it only
+  has to differ from the admin and room passwords.
+
 ### Changed
 
 - **Flooded replies use the default region's scope** when the request's scope
@@ -139,6 +166,23 @@ contain breaking changes; those are called out explicitly below.
   `region` CLI works without app setup and a flood scoped to an unknown region
   isn't relayed. An app with saved regions replaces it with `SetRegionMap`.
 
+- **The room server's radio settings reach its router.** `radio`, `freq`,
+  `bw`, `sf` and `cr` set `Router.SetRadio`, so airtime estimates and the
+  `af` budget use them. Before, they were stored as text the router never saw.
+  `get radio` prints the frequency with firmware's float formatting, like the
+  repeater's.
+- **The room server has firmware's relay defaults and keys**: `af` 1.0,
+  `txdelay` 0.5 and `direct.txdelay` 0.2, set by `NewRoom` unless the router
+  already has its own, and the `txdelay` and `direct.txdelay` keys.
+- **A room server's name and location live in its advert app data.** `NewRoom`
+  hands the server the same `AdvertAppData` its advert builder reads, so `get
+  name` shows the configured name and `set name` changes the next advert.
+- **Password clashes are refused with firmware's wording**, and the room
+  server now checks against the read-only password too. `set guest.password`
+  with no value clears it, as firmware's `set guest.password ` does.
+- **Minus signs typed as U+2212** are accepted for `lat` and `lon` on the
+  repeater as well as the room server.
+
 ### Deprecated
 
 - **`router.Config.DefaultReplyScope`.** It stood in for firmware's
@@ -147,6 +191,8 @@ contain breaking changes; those are called out explicitly below.
   removed, along with the `SendScope` fallback for replies.
 - **`RoomNode.SetSendScope` and `ClearSendScope`.** Firmware's room server has
   no send scope override; use `region default`. They still work until removed.
+- **`room.ServerConfig.RadioFreq`, `RadioBW`, `RadioSF` and `RadioCR`.** Set the
+  radio on the router. `NewServer` applies them to it when all four parse.
 
 ### Fixed
 
@@ -172,6 +218,8 @@ contain breaking changes; those are called out explicitly below.
 - **A relayed flood's path can't overflow.** The router refused to add its hash
   only at the hop limits, so a path with 2- or 3-byte hashes could pass 64
   bytes, and a 64th 1-byte hop wrapped the hop count to 0.
+- The companion's `get radio` prints the bandwidth as firmware does (`250`,
+  not `250.0`).
 - The companion cuts received message text to fit a 176-byte frame, as
   firmware does. A longer message, such as a full-length remote CLI reply,
   failed to encode, closed the app connection and was lost.
