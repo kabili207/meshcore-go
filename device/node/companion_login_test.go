@@ -67,12 +67,13 @@ func TestCompanionSendLogin_RepeaterAccepts(t *testing.T) {
 	}
 }
 
-func TestCompanionLoginResponse(t *testing.T) {
-	comp, _ := newTestCompanion(t)
+// loginRespond logs comp in to a new server whose login-OK carries the given
+// keep-alive and is_admin bytes, and returns the server and the event.
+func loginRespond(t *testing.T, comp *CompanionNode, keepAlive, adminByte uint8) (core.MeshCoreID, *event.LoginResponse) {
+	t.Helper()
 	collector := &eventCollector{}
 	comp.OnEvent(collector.handler)
 
-	// A server the companion will "log in" to.
 	skp, _ := crypto.GenerateKeyPair()
 	var serverID core.MeshCoreID
 	copy(serverID[:], skp.PublicKey)
@@ -83,15 +84,14 @@ func TestCompanionLoginResponse(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	// Record a pending login (also exercises the send path with no transport).
 	if _, err := comp.SendLogin(serverID, "pw"); err != nil {
 		t.Fatalf("SendLogin: %v", err)
 	}
 
-	// Build a login-OK RESPONSE from the server to the companion.
 	resp := make([]byte, 13)
 	resp[4] = codec.RespServerLoginOK
+	resp[5] = keepAlive
+	resp[6] = adminByte
 	resp[7] = codec.PermACLAdmin
 	cpub := comp.base.PublicKey()
 	secret, err := crypto.ComputeSharedSecret(skp.PrivateKey, cpub[:])
@@ -105,27 +105,37 @@ func TestCompanionLoginResponse(t *testing.T) {
 	mac, ciphertext := codec.SplitMAC(encrypted)
 	compID := comp.base.ID()
 	payload := codec.BuildAddressedPayload(compID.Hash(), serverID.Hash(), mac, ciphertext)
-	pkt := codec.NewPacket(codec.PayloadTypeResponse, codec.RouteTypeDirect, payload)
+	comp.base.processPacket(codec.NewPacket(codec.PayloadTypeResponse, codec.RouteTypeDirect, payload), transport.PacketSourceMQTT)
 
-	comp.base.processPacket(pkt, transport.PacketSourceMQTT)
-
-	var lr *event.LoginResponse
 	for _, e := range collector.get() {
 		if x, ok := e.(*event.LoginResponse); ok {
-			lr = x
+			return serverID, x
 		}
 	}
-	if lr == nil {
-		t.Fatal("expected a LoginResponse event")
-	}
+	t.Fatal("expected a LoginResponse event")
+	return serverID, nil
+}
+
+func TestCompanionLoginResponse(t *testing.T) {
+	comp, _ := newTestCompanion(t)
+	serverID, lr := loginRespond(t, comp, 0, 2)
 	if lr.Permissions != codec.PermACLAdmin {
 		t.Errorf("permissions = %d, want admin", lr.Permissions)
 	}
 	if lr.From != serverID {
 		t.Error("LoginResponse.From should be the server")
 	}
+	if lr.AdminByte != 2 {
+		t.Errorf("AdminByte = %d, want the raw 2", lr.AdminByte)
+	}
+	// Firmware's startConnection needs a non-zero keep-alive byte.
+	if comp.IsConnected(serverID) {
+		t.Error("a server sending keep-alive 0 should not be tracked as connected")
+	}
+
+	serverID, _ = loginRespond(t, comp, 1, 1)
 	if !comp.IsConnected(serverID) {
-		t.Error("expected the server to be tracked as connected")
+		t.Error("a server asking for keep-alives should be tracked as connected")
 	}
 }
 

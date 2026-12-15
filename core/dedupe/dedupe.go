@@ -11,6 +11,7 @@
 package dedupe
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"sync"
 
@@ -74,6 +75,23 @@ func (d *PacketDeduplicator) MarkSeen(packet *codec.Packet) {
 	defer d.mu.Unlock()
 
 	d.markSeenLocked(hash)
+}
+
+// Forget clears the first record of packet, so it is handled again when next
+// received, as firmware's MeshTables::clear does.
+func (d *PacketDeduplicator) Forget(packet *codec.Packet) {
+	hash := CalculatePacketHash(packet)
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	for i := range d.maxHashes {
+		entry := d.hashes[i*PacketHashSize : (i+1)*PacketHashSize]
+		if bytes.Equal(entry, hash[:]) {
+			clear(entry)
+			return
+		}
+	}
 }
 
 // HasSeen checks if a packet has been seen before. If not, it records the

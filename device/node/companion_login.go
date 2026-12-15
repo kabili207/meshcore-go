@@ -2,7 +2,6 @@ package node
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"fmt"
 	"time"
@@ -140,7 +139,28 @@ func (n *CompanionNode) onInternalEvent(evt any) {
 		}
 	case *event.RequestReceived:
 		n.answerTelemetryRequest(e)
+	case *event.TextMessageReceived:
+		n.recordMessageHeard(e)
 	}
+}
+
+// recordMessageHeard updates the sender as firmware's onPeerDataRecv does:
+// plain and signed text set lastmod, and signed text (room posts) raises
+// sync_since, so the next room login asks only for newer posts.
+func (n *CompanionNode) recordMessageHeard(e *event.TextMessageReceived) {
+	if e.TxtType != codec.TxtTypePlain && e.TxtType != codec.TxtTypeSigned {
+		return
+	}
+	store := n.base.Contacts()
+	ct := store.GetByPubKey(e.From)
+	if ct == nil {
+		return
+	}
+	ct.LastMod = n.base.Clock().GetCurrentTime()
+	if e.TxtType == codec.TxtTypeSigned && e.Timestamp > ct.SyncSince {
+		ct.SyncSince = e.Timestamp
+	}
+	_ = store.UpdateContact(ct)
 }
 
 // handleLoginResponse promotes a RESP_SERVER_LOGIN_OK from a server we have a
@@ -158,10 +178,10 @@ func (n *CompanionNode) handleLoginResponse(e *event.ResponseReceived) bool {
 	}
 	// Legacy repeaters answer a good login with a plain "OK" and nothing else.
 	if bytes.HasPrefix(e.Content, []byte("OK")) {
-		n.connections.Register(e.From)
 		n.base.emitEvent(&event.LoginResponse{
 			Event:           event.Event{From: e.From, Timestamp: time.Now()},
 			ServerTimestamp: e.Tag,
+			Legacy:          true,
 		})
 		n.log.Info("logged in to legacy server", "peer", e.From.String())
 		return true
@@ -180,32 +200,19 @@ func (n *CompanionNode) handleLoginResponse(e *event.ResponseReceived) bool {
 		fwVerLevel = e.Content[8]
 	}
 
-	n.connections.Register(e.From)
+	// Like firmware, only a server that asks for keep-alives gets a connection.
+	// None are sent: firmware v1.19's checkConnections is commented out.
+	if e.Content[1] != 0 {
+		n.connections.Register(e.From)
+	}
 	n.base.emitEvent(&event.LoginResponse{
 		Event:            event.Event{From: e.From, Timestamp: time.Now()},
 		Permissions:      perms,
 		IsAdmin:          isAdmin,
+		AdminByte:        e.Content[2],
 		ServerTimestamp:  e.Tag,
 		FirmwareVerLevel: fwVerLevel,
 	})
 	n.log.Info("logged in to server", "peer", e.From.String(), "perms", perms)
 	return true
-}
-
-// keepAliveLoop periodically sends keep-alives to all tracked connections.
-func (n *CompanionNode) keepAliveLoop(ctx context.Context) {
-	ticker := time.NewTicker(n.keepAliveEvery)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			for _, id := range n.connections.Peers() {
-				if err := n.SendKeepAlive(id); err != nil {
-					n.log.Debug("keepalive failed", "peer", id.String(), "error", err)
-				}
-			}
-		}
-	}
 }

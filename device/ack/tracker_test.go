@@ -374,3 +374,30 @@ func TestTracker_PerEntryTimeout(t *testing.T) {
 		t.Error("entry with its own timeout should time out after it")
 	}
 }
+
+// An untimed entry never times out, and only the newest MaxUntimed are kept,
+// as in firmware's companion expected-ACK ring.
+func TestTracker_Untimed(t *testing.T) {
+	tr := NewTracker(TrackerConfig{ACKTimeout: 100 * time.Millisecond})
+	now := time.Now()
+	tr.nowFn = func() time.Time { return now }
+
+	for h := uint32(1); h <= MaxUntimed+1; h++ {
+		tr.Track(h, PendingACK{Timeout: -1})
+	}
+	now = now.Add(time.Hour)
+	tr.checkTimeouts()
+
+	if tr.Resolve(1) {
+		t.Error("the oldest untimed entry should have been evicted")
+	}
+	if !tr.Resolve(2) || !tr.Resolve(MaxUntimed+1) {
+		t.Error("untimed entries should outlive the timeout")
+	}
+	// A resolved entry frees its place in the ring.
+	tr.Track(100, PendingACK{Timeout: -1})
+	tr.Track(101, PendingACK{Timeout: -1})
+	if !tr.Resolve(3) {
+		t.Error("entry 3 was evicted though two places had been freed")
+	}
+}

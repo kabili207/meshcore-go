@@ -283,9 +283,7 @@ func run() error {
 		ShareContact: func(_ context.Context, advert []byte) error {
 			return comp.Base().ShareAdvert(advert)
 		},
-		AdvertImported: func(pkt *codec.Packet, advert *codec.AdvertPayload) {
-			nodes.HandleEvent(&event.AdvertReceived{Event: event.Event{RawPacket: pkt}, Advert: advert})
-		},
+		ImportAdvert: comp.Base().ImportAdvert,
 		Stats: func() companion.Stats {
 			c := comp.Base().Router.Counters().Snapshot()
 			return companion.Stats{

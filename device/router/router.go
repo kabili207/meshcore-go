@@ -592,6 +592,13 @@ func (r *Router) WithReceiveLock(fn func()) {
 // Counters returns a pointer to the router's packet counters.
 func (r *Router) Counters() *RouterCounters { return &r.counters }
 
+// Loopback handles pkt as if it had just been received, even if it was seen
+// before, like firmware's _pendingLoopback.
+func (r *Router) Loopback(pkt *codec.Packet) {
+	r.dedup.Forget(pkt)
+	r.HandlePacket(pkt, transport.PacketSourceLocal)
+}
+
 // HandlePacket is the main routing entry point. It processes an incoming packet,
 // dispatches it to the application callback, and makes forwarding decisions.
 //

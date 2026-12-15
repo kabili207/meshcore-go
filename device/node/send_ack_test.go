@@ -10,6 +10,7 @@ import (
 
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
+	"github.com/kabili207/meshcore-go/device/ack"
 	"github.com/kabili207/meshcore-go/device/contact"
 	"github.com/kabili207/meshcore-go/transport"
 )
@@ -213,5 +214,29 @@ func TestSendMessage_Rejects(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: err = %v, want ok=%v", tc.name, err, tc.ok)
 		}
+	}
+}
+
+// Firmware's companion confirms an ACK however late it arrives, so a send with
+// no OnTimeout must outlive the tracker's ACKTimeout.
+func TestSendMessage_LateACK(t *testing.T) {
+	alice, aliceCap := newTestCompanion(t)
+	bob, bobCap := newTestCompanion(t)
+	befriend(t, alice, bob)
+	alice.ackTracker = ack.NewTracker(ack.TrackerConfig{ACKTimeout: time.Millisecond})
+	alice.base.ack = alice.ackTracker
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go alice.ackTracker.Start(ctx)
+
+	var acked atomic.Bool
+	if _, err := alice.SendMessage(bob.ID(), "hello", MessageOptions{OnACK: func() { acked.Store(true) }}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1200 * time.Millisecond) // past one timeout check
+	deliver(aliceCap, bob, 0)
+	deliver(bobCap, alice, 0)
+	if !acked.Load() {
+		t.Error("a late ACK did not confirm the message")
 	}
 }

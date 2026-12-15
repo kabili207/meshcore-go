@@ -12,6 +12,7 @@ package ack
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -42,7 +43,9 @@ type PendingACK struct {
 	// OnTimeout is called when all retry attempts are exhausted. May be nil.
 	OnTimeout func()
 
-	// Timeout, if set, replaces TrackerConfig.ACKTimeout for this entry.
+	// Timeout, if set, replaces TrackerConfig.ACKTimeout for this entry. A
+	// negative Timeout never expires, but only the newest MaxUntimed such
+	// entries are kept, like firmware's companion expected-ACK table.
 	Timeout time.Duration
 
 	// Resend is called for each retry attempt. If it returns an error the
@@ -52,6 +55,10 @@ type PendingACK struct {
 	sentAt  time.Time
 	retries int
 }
+
+// MaxUntimed is how many entries with a negative Timeout are kept (firmware's
+// EXPECTED_ACK_TABLE_SIZE).
+const MaxUntimed = 8
 
 // TrackerConfig configures an ACK Tracker.
 type TrackerConfig struct {
@@ -73,6 +80,7 @@ type Tracker struct {
 	log     *slog.Logger
 	mu      sync.Mutex
 	pending map[uint32]*PendingACK
+	untimed []uint32 // hashes of untimed entries, oldest first
 	cancel  context.CancelFunc
 
 	// nowFn allows overriding time.Now() for testing.
@@ -108,6 +116,20 @@ func (t *Tracker) Track(hash uint32, pending PendingACK) {
 	pending.sentAt = t.nowFn()
 	pending.retries = 0
 	t.pending[hash] = &pending
+	t.untimed = slices.DeleteFunc(t.untimed, func(h uint32) bool { return h == hash })
+	if pending.Timeout < 0 {
+		t.untimed = append(t.untimed, hash)
+		if len(t.untimed) > MaxUntimed {
+			delete(t.pending, t.untimed[0])
+			t.untimed = t.untimed[1:]
+		}
+	}
+}
+
+// forget removes hash from the pending set. The caller holds t.mu.
+func (t *Tracker) forget(hash uint32) {
+	delete(t.pending, hash)
+	t.untimed = slices.DeleteFunc(t.untimed, func(h uint32) bool { return h == hash })
 }
 
 // Resolve marks an ACK as received. Returns true if the hash was pending.
@@ -122,7 +144,7 @@ func (t *Tracker) ResolvePeer(hash uint32) (core.MeshCoreID, bool) {
 	t.mu.Lock()
 	p, ok := t.pending[hash]
 	if ok {
-		delete(t.pending, hash)
+		t.forget(hash)
 	}
 	t.mu.Unlock()
 
@@ -139,7 +161,7 @@ func (t *Tracker) ResolvePeer(hash uint32) (core.MeshCoreID, bool) {
 func (t *Tracker) Cancel(hash uint32) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.pending, hash)
+	t.forget(hash)
 }
 
 // PendingCount returns the number of pending ACKs.
@@ -190,6 +212,9 @@ func (t *Tracker) checkTimeouts() {
 
 	for hash, p := range t.pending {
 		timeout := t.cfg.ACKTimeout
+		if p.Timeout < 0 {
+			continue
+		}
 		if p.Timeout > 0 {
 			timeout = p.Timeout
 		}

@@ -11,7 +11,8 @@ import (
 
 // Firmware CMD_SEND_PATH_DISCOVERY_REQ floods a base telemetry request, and
 // MyMesh::onContactPathRecv reports the PATH that answers it with both routes,
-// without treating it as a response or sending a reciprocal PATH.
+// without storing the route, treating it as a response or sending a
+// reciprocal PATH.
 func TestPathDiscoveryResponse(t *testing.T) {
 	alice, aliceCap := newTestCompanion(t)
 	bob, bobCap := newTestCompanion(t)
@@ -24,7 +25,7 @@ func TestPathDiscoveryResponse(t *testing.T) {
 		switch e := evt.(type) {
 		case *event.PathDiscoveryResponse:
 			got = e
-		case *event.TelemetryResponse, *event.UnhandledResponse, *event.ResponseReceived:
+		case *event.TelemetryResponse, *event.UnhandledResponse, *event.ResponseReceived, *event.ContactPathUpdated:
 			stray = append(stray, e)
 		}
 	})
@@ -51,6 +52,10 @@ func TestPathDiscoveryResponse(t *testing.T) {
 	}
 	if len(stray) != 0 {
 		t.Errorf("discovery answer also surfaced as %T", stray[0])
+	}
+	// The base class never sees the PATH, so the stored route is unchanged.
+	if ct := alice.base.Contacts().GetByPubKey(bob.ID()); ct.HasDirectPath() {
+		t.Errorf("discovery stored path len %#x, want it left unknown", ct.OutPathLen)
 	}
 	if n := len(aliceCap.snapshot()); n != sentBefore {
 		t.Errorf("alice sent %d packets after the answer, want no reciprocal PATH", n-sentBefore)

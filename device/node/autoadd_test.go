@@ -159,3 +159,33 @@ func TestAutoAddPolicy_Copied(t *testing.T) {
 		t.Errorf("stored policy changed with the caller's slice: type %d", got)
 	}
 }
+
+// Firmware's importContact loops the advert back as if received, so the
+// auto-add policy applies and a repeat import is not taken for a duplicate.
+func TestImportAdvert(t *testing.T) {
+	c, col := newAutoAddCompanion(t, 10)
+	c.SetAutoAddPolicy(&AutoAddPolicy{Manual: true})
+	peer := peerKeyPair(t)
+	raw := buildRepeaterAdvert(t, peer, 500, codec.NodeTypeChat).WriteTo()
+	id := core.MeshCoreID(peer.PublicKey)
+
+	if err := c.base.ImportAdvert(raw); err != nil {
+		t.Fatal(err)
+	}
+	if e := lastAdvertEvent(t, col); e.Stored || c.base.Contacts().GetByPubKey(id) != nil {
+		t.Error("manual mode imported the contact, want it only reported")
+	}
+
+	c.SetAutoAddPolicy(nil)
+	if err := c.base.ImportAdvert(raw); err != nil {
+		t.Fatal(err)
+	}
+	if c.base.Contacts().GetByPubKey(id) == nil {
+		t.Error("second import did not add the contact")
+	}
+
+	notAdvert := append([]byte{codec.PayloadTypeTxtMsg << codec.PHTypeShift}, raw[1:]...)
+	if err := c.base.ImportAdvert(notAdvert); err == nil {
+		t.Error("a TXT_MSG packet was imported as an advert")
+	}
+}

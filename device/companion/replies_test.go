@@ -45,8 +45,8 @@ func TestContactsStartReportsTotal(t *testing.T) {
 	var a, b core.MeshCoreID
 	a[0], b[0] = 1, 2
 	s, _ := newTestServer(
-		&contact.ContactInfo{ID: a, OutPathLen: 0xFF, LastMod: 10},
-		&contact.ContactInfo{ID: b, OutPathLen: 0xFF, LastMod: 20},
+		&contact.ContactInfo{ID: a, Type: serial.AdvTypeChat, OutPathLen: 0xFF, LastMod: 10},
+		&contact.ContactInfo{ID: b, Type: serial.AdvTypeChat, OutPathLen: 0xFF, LastMod: 20},
 	)
 	resp := collectResponses(t, s, cmd(serial.CmdGetContacts, 15, 0, 0, 0))
 	if resp[0][0] != serial.RespCodeContactsStart || resp[0][1] != 2 {
@@ -54,6 +54,25 @@ func TestContactsStartReportsTotal(t *testing.T) {
 	}
 	if len(resp) != 3 {
 		t.Errorf("got %d frames, want start, 1 contact, end", len(resp))
+	}
+}
+
+// Firmware's contact iterator skips the anon slots, and END_OF_CONTACTS
+// carries the newest lastmod among the contacts sent, 0 when none are.
+func TestGetContactsSkipsTransient(t *testing.T) {
+	var a, b core.MeshCoreID
+	a[0], b[0] = 1, 2
+	s, _ := newTestServer(
+		&contact.ContactInfo{ID: a, Type: serial.AdvTypeChat, OutPathLen: 0xFF, LastMod: 10},
+		&contact.ContactInfo{ID: b, OutPathLen: 0xFF, LastMod: 30}, // anon
+	)
+	resp := collectResponses(t, s, cmd(serial.CmdGetContacts))
+	if resp[0][1] != 1 || len(resp) != 3 || resp[2][1] != 10 {
+		t.Errorf("frames %x, want count 1, one contact, end lastmod 10", resp)
+	}
+	resp = collectResponses(t, s, cmd(serial.CmdGetContacts, 50, 0, 0, 0))
+	if end := resp[len(resp)-1]; end[0] != serial.RespCodeEndOfContacts || end[1] != 0 {
+		t.Errorf("END_OF_CONTACTS = %x, want lastmod 0 when nothing matched", end)
 	}
 }
 

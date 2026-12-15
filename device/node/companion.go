@@ -51,14 +51,16 @@ type CompanionConfig struct {
 	// (disabled), matching firmware. Set a non-zero value to opt in.
 	AdvertFloodInterval uint8
 
-	// ACKTimeout is how long to wait for an ACK before retrying. Default: 12s.
+	// ACKTimeout is how long to wait for an ACK before retrying, for sends
+	// with an OnTimeout callback. Sends without one wait indefinitely, like
+	// firmware, for the newest ack.MaxUntimed of them. Default: 12s.
 	ACKTimeout time.Duration
 
 	// MaxRetries is how many times to resend before giving up. Default: 3.
 	MaxRetries int
 
-	// KeepAliveInterval is how often to send keep-alives to logged-in servers.
-	// Default: 2 minutes.
+	// Deprecated: KeepAliveInterval is ignored. Like firmware v1.19, the
+	// companion sends no keep-alives and its connections don't time out.
 	KeepAliveInterval time.Duration
 
 	// ForwardPackets enables packet relaying. Default: false.
@@ -89,8 +91,6 @@ type CompanionNode struct {
 	telemetry   atomic.Pointer[TelemetryPolicy]
 	clk         *clock.Clock
 	log         *slog.Logger
-
-	keepAliveEvery time.Duration
 
 	pendingDiscovery atomic.Uint32 // tag of the outstanding path discovery
 
@@ -196,7 +196,6 @@ func NewCompanion(cfg CompanionConfig) (*CompanionNode, error) {
 		}),
 		clk:              clk,
 		log:              logger.WithGroup("companion"),
-		keepAliveEvery:   keepAlive,
 		pendingLogins:    make(map[core.MeshCoreID]uint32),
 		pendingTelemetry: make(map[uint32]core.MeshCoreID),
 		pendingStatus:    make(map[uint32]core.MeshCoreID),
@@ -225,13 +224,8 @@ func (n *CompanionNode) Run(ctx context.Context) error {
 	// Start ACK tracker
 	go n.ackTracker.Start(ctx)
 
-	// Start connection timeout tracking and the keep-alive sender.
-	go n.connections.Start(ctx)
-	go n.keepAliveLoop(ctx)
-
-	// Send initial advert
-	n.advertSched.SendNow(true)
-
+	// No advert at boot: firmware's companion only advertises when the app
+	// asks, so a stale name isn't flooded on every restart.
 	// Run advert scheduler (blocks until ctx cancelled)
 	n.advertSched.Start(ctx)
 

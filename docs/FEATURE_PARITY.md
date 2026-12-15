@@ -103,7 +103,7 @@ Two layers, both implemented.
 transient anon pool), DM send (plain/CLI/signed, chunking, direct-vs-flood, attempt
 encoding), DM receive + decrypt, ACK matching via `ack.Tracker`, path learning (flood
 to direct), advert processing, channel/group messages (GRP_TXT and GRP_DATA), client
-login + keep-alive to repeaters and room servers, telemetry and status requests
+login to repeaters and room servers (no keep-alives, as in firmware v1.19), telemetry and status requests
 (`SendTelemetryReq`, `SendStatusReq`), path reset / path discovery / trace initiation,
 auto-ACK piggyback and multi-acks.
 

@@ -73,6 +73,13 @@ type LoginResponse struct {
 	// IsAdmin is true if the server granted admin access.
 	IsAdmin bool
 
+	// AdminByte is the response's raw is_admin byte. A room server sends 2
+	// for a guest with no permissions.
+	AdminByte uint8
+
+	// Legacy is true when an old repeater answered with a plain "OK".
+	Legacy bool
+
 	// ServerTimestamp is the server's clock at login (the response tag).
 	ServerTimestamp uint32
 

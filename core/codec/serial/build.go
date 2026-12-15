@@ -243,15 +243,32 @@ func EncodeSent(sentType uint8, expectedAck, estTimeoutMs uint32) []byte {
 // form): [code][is_admin][pubkey_prefix 6][server_ts u32][acl_perms][fw_ver_level].
 // The app correlates it to a pending login by the pubkey prefix.
 func EncodeLoginSuccess(pubKeyPrefix []byte, isAdmin bool, serverTimestamp uint32, aclPerms, fwVerLevel uint8) []byte {
+	var adminByte uint8
+	if isAdmin {
+		adminByte = 1
+	}
+	return EncodeLoginSuccessByte(pubKeyPrefix, adminByte, serverTimestamp, aclPerms, fwVerLevel)
+}
+
+// EncodeLoginSuccessByte is EncodeLoginSuccess with the server's is_admin byte
+// passed through as is, as firmware does: a room server sends 2 for a guest.
+func EncodeLoginSuccessByte(pubKeyPrefix []byte, adminByte uint8, serverTimestamp uint32, aclPerms, fwVerLevel uint8) []byte {
 	b := make([]byte, 14)
 	b[0] = PushCodeLoginSuccess
-	if isAdmin {
-		b[1] = 1
-	}
+	b[1] = adminByte
 	copy(b[2:8], pubKeyPrefix)
 	binary.LittleEndian.PutUint32(b[8:12], serverTimestamp)
 	b[12] = aclPerms
 	b[13] = fwVerLevel
+	return b
+}
+
+// EncodeLoginSuccessLegacy builds the 8-byte PUSH_CODE_LOGIN_SUCCESS firmware
+// sends for an old repeater's plain "OK": [code][0][pubkey_prefix 6].
+func EncodeLoginSuccessLegacy(pubKeyPrefix []byte) []byte {
+	b := make([]byte, 8)
+	b[0] = PushCodeLoginSuccess
+	copy(b[2:8], pubKeyPrefix)
 	return b
 }
 

@@ -210,8 +210,8 @@ func TestGetContactsStreams(t *testing.T) {
 }
 
 func TestGetContactsSinceFilters(t *testing.T) {
-	older := &contact.ContactInfo{Name: "old", OutPathLen: 0xFF, LastMod: 10}
-	newer := &contact.ContactInfo{Name: "new", OutPathLen: 0xFF, LastMod: 20}
+	older := &contact.ContactInfo{Name: "old", Type: serial.AdvTypeChat, OutPathLen: 0xFF, LastMod: 10}
+	newer := &contact.ContactInfo{Name: "new", Type: serial.AdvTypeChat, OutPathLen: 0xFF, LastMod: 20}
 	s, _ := newTestServer(older, newer)
 
 	// since=15: only "new" (lastmod 20) should stream.
@@ -521,7 +521,7 @@ func TestNewAdvertPush(t *testing.T) {
 
 	var id core.MeshCoreID
 	id[0], id[31] = 0x11, 0x22
-	handler(&event.AdvertReceived{Contact: &contact.ContactInfo{ID: id, Name: "New", OutPathLen: 0xFF}, IsNew: true})
+	handler(&event.AdvertReceived{Contact: &contact.ContactInfo{ID: id, Name: "New", OutPathLen: 0xFF}, IsNew: true, Stored: false})
 
 	frames := decodeFrames(&out)
 	if len(frames) != 1 || frames[0][0] != serial.PushCodeNewAdvert || len(frames[0]) != 148 {
@@ -543,11 +543,13 @@ func TestReheardAdvertPush(t *testing.T) {
 
 	var id core.MeshCoreID
 	id[0] = 0xAB
-	handler(&event.AdvertReceived{Contact: &contact.ContactInfo{ID: id, OutPathLen: 0xFF}, IsNew: false})
+	handler(&event.AdvertReceived{Contact: &contact.ContactInfo{ID: id, OutPathLen: 0xFF}, IsNew: false, Stored: true})
+	// An auto-added contact is stored, so firmware pushes the short form too.
+	handler(&event.AdvertReceived{Contact: &contact.ContactInfo{ID: id, OutPathLen: 0xFF}, IsNew: true, Stored: true})
 
 	frames := decodeFrames(&out)
-	if len(frames) != 1 || frames[0][0] != serial.PushCodeAdvert || len(frames[0]) != 33 {
-		t.Fatalf("expected 33-byte Advert push, got %v", frames)
+	if len(frames) != 2 || frames[0][0] != serial.PushCodeAdvert || len(frames[0]) != 33 || frames[1][0] != serial.PushCodeAdvert {
+		t.Fatalf("expected two 33-byte Advert pushes, got %v", frames)
 	}
 	if !bytes.Equal(frames[0][1:33], id[:]) {
 		t.Error("Advert pubkey mismatch")
@@ -1066,6 +1068,38 @@ func TestImportContact(t *testing.T) {
 	}
 }
 
+// With ImportAdvert the server answers as firmware's CMD_IMPORT_CONTACT does:
+// UNSUPPORTED for 98 bytes or fewer, else the loop-back's verdict.
+func TestImportContactViaNode(t *testing.T) {
+	var got []byte
+	fail := false
+	s := NewServer(Config{
+		Node: &fakeNode{clk: clock.New(), contacts: &stubStore{}},
+		ImportAdvert: func(raw []byte) error {
+			got = raw
+			if fail {
+				return errors.New("not an advert")
+			}
+			return nil
+		},
+	})
+	advertBytes, _ := buildSelfAdvert(t, "Imported")
+
+	resp := collectResponses(t, s, cmd(append([]byte{serial.CmdImportContact}, advertBytes[:97]...)...))
+	if resp[0][0] != serial.RespCodeErr || resp[0][1] != serial.ErrCodeUnsupportedCmd || got != nil {
+		t.Errorf("98-byte frame: %x, want UNSUPPORTED without an import", resp[0])
+	}
+	resp = collectResponses(t, s, cmd(append([]byte{serial.CmdImportContact}, advertBytes...)...))
+	if resp[0][0] != serial.RespCodeOK || !bytes.Equal(got, advertBytes) {
+		t.Errorf("import: %x, want OK with the advert passed on", resp[0])
+	}
+	fail = true
+	resp = collectResponses(t, s, cmd(append([]byte{serial.CmdImportContact}, advertBytes...)...))
+	if resp[0][0] != serial.RespCodeErr || resp[0][1] != serial.ErrCodeIllegalArg {
+		t.Errorf("rejected import: %x, want ILLEGAL_ARG", resp[0])
+	}
+}
+
 func TestImportContactBadData(t *testing.T) {
 	s, _ := newTestServer()
 	resp := collectResponses(t, s, cmd(serial.CmdImportContact, 0x01, 0x02, 0x03))
@@ -1215,20 +1249,24 @@ func TestLoginSuccessPush(t *testing.T) {
 	handler(&event.LoginResponse{
 		Event:            event.Event{From: from},
 		Permissions:      3,
-		IsAdmin:          true,
+		AdminByte:        2, // a room server's guest
 		ServerTimestamp:  12345,
 		FirmwareVerLevel: 1,
 	})
+	handler(&event.LoginResponse{Event: event.Event{From: from}, Legacy: true})
 
 	frames := decodeFrames(&out)
-	if len(frames) != 1 || frames[0][0] != serial.PushCodeLoginSuccess || len(frames[0]) != 14 {
+	if len(frames) != 2 || frames[0][0] != serial.PushCodeLoginSuccess || len(frames[0]) != 14 {
 		t.Fatalf("expected 14-byte LoginSuccess, got %v", frames)
 	}
-	if frames[0][1] != 1 || !bytes.Equal(frames[0][2:8], from[:6]) {
+	if frames[0][1] != 2 || !bytes.Equal(frames[0][2:8], from[:6]) {
 		t.Errorf("is_admin/prefix wrong: %x", frames[0])
 	}
 	if binary.LittleEndian.Uint32(frames[0][8:12]) != 12345 || frames[0][12] != 3 || frames[0][13] != 1 {
 		t.Errorf("server_ts/acl/fw fields wrong: %x", frames[0])
+	}
+	if want := append([]byte{serial.PushCodeLoginSuccess, 0}, from[:6]...); !bytes.Equal(frames[1], want) {
+		t.Errorf("legacy LoginSuccess = %x, want %x", frames[1], want)
 	}
 }
 

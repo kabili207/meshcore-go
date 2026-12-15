@@ -247,6 +247,12 @@ type Config struct {
 	// had been heard, so save it wherever ContactAdvert reads from.
 	AdvertImported func(pkt *codec.Packet, advert *codec.AdvertPayload)
 
+	// ImportAdvert, if set, handles IMPORT_CONTACT the way firmware does: the
+	// advert is fed back in as if received, so auto-add rules and pushes apply,
+	// and the app gets OK once it parses. It takes precedence over the server's
+	// own import and AdvertImported. BaseNode.ImportAdvert fits.
+	ImportAdvert func(raw []byte) error
+
 	// SetFloodScope, if set, is called with the scope the app's flood traffic
 	// should use whenever SET_FLOOD_SCOPE_KEY or SET_DEFAULT_FLOOD_SCOPE changes
 	// it. A null key means unscoped. CompanionNode.SetSendScope fits. Without
@@ -339,6 +345,7 @@ type Server struct {
 	contactAdvert func(id core.MeshCoreID) []byte
 	shareContact  func(ctx context.Context, advert []byte) error
 	advertImport  func(pkt *codec.Packet, advert *codec.AdvertPayload)
+	importAdvert  func(raw []byte) error
 	setFloodScope func(key router.TransportKey)
 	sendAdvert    func(ctx context.Context, appData *codec.AdvertAppData, flood bool, scope router.TransportKey) error
 	persistence   Persistence
@@ -412,7 +419,7 @@ func (c channelEntry) active() bool {
 // is either a direct message (senderPrefix set) or a channel message (isChannel
 // with channelIdx set).
 type queuedMessage struct {
-	isChannel    bool // channel text, which firmware drops first when full
+	isChannel    bool // channel text or datagram, which firmware drops first when full
 	isData       bool // channel datagram, with channelIdx, dataType and data
 	dataType     uint16
 	data         []byte
@@ -500,6 +507,7 @@ func NewServer(cfg Config) *Server {
 		contactAdvert: cfg.ContactAdvert,
 		shareContact:  cfg.ShareContact,
 		advertImport:  cfg.AdvertImported,
+		importAdvert:  cfg.ImportAdvert,
 		setFloodScope: cfg.SetFloodScope,
 		sendAdvert:    cfg.SendSelfAdvert,
 		persistence:   cfg.Persistence,
@@ -1425,8 +1433,12 @@ func (s *Server) sendLoginCmd(ss *session, payload []byte) error {
 
 // pushLoginSuccess emits PUSH_CODE_LOGIN_SUCCESS from a login response event.
 func (s *Server) pushLoginSuccess(e *event.LoginResponse) {
-	s.pushToSessions(serial.EncodeLoginSuccess(
-		e.From[:6], e.IsAdmin, e.ServerTimestamp, e.Permissions, e.FirmwareVerLevel))
+	if e.Legacy {
+		s.pushToSessions(serial.EncodeLoginSuccessLegacy(e.From[:6]))
+		return
+	}
+	s.pushToSessions(serial.EncodeLoginSuccessByte(
+		e.From[:6], e.AdminByte, e.ServerTimestamp, e.Permissions, e.FirmwareVerLevel))
 }
 
 // sendStatusReq handles CMD_SEND_STATUS_REQ: request status from a remote server
@@ -1573,14 +1585,14 @@ func (s *Server) pushTraceData(e *event.TraceReceived) {
 	s.pushToSessions(serial.EncodeTraceData(e.Flags, e.Tag, e.AuthCode, e.PathHashes, e.SNRs, lastSNR))
 }
 
-// pushAdvert emits NEW_ADVERT for a first-seen contact (the full contact frame)
-// or ADVERT for a re-heard one (pubkey only), so the app's contact list updates
-// live without a manual refresh.
+// pushAdvert emits NEW_ADVERT (the full contact frame) for a node that was not
+// stored, so the app can offer to add it, or ADVERT (pubkey only) for a stored
+// contact, new or not. Firmware's is_new means "not in contacts[]".
 func (s *Server) pushAdvert(e *event.AdvertReceived) {
 	if e.Contact == nil {
 		return
 	}
-	if e.IsNew {
+	if !e.Stored {
 		s.pushToSessions(contactToWire(e.Contact).EncodeWithCode(serial.PushCodeNewAdvert))
 	} else {
 		s.pushToSessions(serial.EncodeAdvert([32]byte(e.Contact.ID)))
@@ -1720,6 +1732,7 @@ func (s *Server) enqueueChannelData(e *event.GroupDataReceived) {
 	}
 	pathLen, snr := receivedRoute(e.RawPacket)
 	s.enqueue(queuedMessage{
+		isChannel:  true,
 		isData:     true,
 		channelIdx: idx,
 		pathLen:    pathLen,
@@ -2030,23 +2043,26 @@ func (s *Server) deviceInfo() []byte {
 // sendContacts streams ContactsStart -> Contact* -> EndOfContacts, honoring the
 // optional "since" filter (only contacts modified after it).
 func (s *Server) sendContacts(ss *session, payload []byte) error {
-	since, hasSince := serial.ParseGetContactsSince(payload)
+	// Firmware's iterator skips the anon slots and filters on lastmod > since,
+	// with since 0 when absent. END_OF_CONTACTS carries the newest lastmod sent.
+	since, _ := serial.ParseGetContactsSince(payload)
 
 	var matched []*contact.ContactInfo
-	var mostRecent uint32
+	var count, mostRecent uint32
 	s.node.Contacts().ForEach(func(c *contact.ContactInfo) bool {
-		if c.LastMod > mostRecent {
-			mostRecent = c.LastMod
-		}
-		if hasSince && c.LastMod <= since {
+		if c.IsTransient() {
 			return true
 		}
-		matched = append(matched, c)
+		count++
+		if c.LastMod > since {
+			matched = append(matched, c)
+			mostRecent = max(mostRecent, c.LastMod)
+		}
 		return true
 	})
 
 	// Firmware sends the total count, not the filtered count.
-	if err := ss.send(serial.EncodeContactsStart(uint32(s.node.Contacts().Count()))); err != nil {
+	if err := ss.send(serial.EncodeContactsStart(count)); err != nil {
 		return err
 	}
 	for _, c := range matched {
@@ -2288,6 +2304,16 @@ func (s *Server) exportContact(ss *session, payload []byte) error {
 // importContact handles CMD_IMPORT_CONTACT: parse the shared advert packet,
 // verify it, and add the contact.
 func (s *Server) importContact(ss *session, payload []byte) error {
+	if s.importAdvert != nil {
+		// Firmware needs more than code + header byte + key + signature.
+		if len(payload) <= 2+32+64 {
+			return ss.send(serial.EncodeErr(serial.ErrCodeUnsupportedCmd))
+		}
+		if err := s.importAdvert(payload[1:]); err != nil {
+			return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
+		}
+		return ss.send(serial.EncodeOK())
+	}
 	if len(payload) < 2 {
 		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
 	}

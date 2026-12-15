@@ -335,7 +335,17 @@ func (b *BaseNode) handlePath(pkt *codec.Packet, src transport.PacketSource) {
 		return
 	}
 
-	// Update contact's direct routing path from PATH content
+	// Firmware's companion takes the answer to its path discovery before the
+	// base class stores the path, so a discovery leaves the contact alone.
+	reciprocate := false
+	if b.reciprocatePath != nil {
+		r, consumed := b.reciprocatePath(pkt, src, ct, pathContent)
+		if consumed {
+			return
+		}
+		reciprocate = r && pkt.IsFlood()
+	}
+
 	nowTS := b.clock.GetCurrentTime()
 	if updated, _, _, err := contact.ProcessPath(b.contacts, ct.ID, pathContent, nowTS); err == nil {
 		b.emitEvent(&event.ContactPathUpdated{
@@ -344,15 +354,9 @@ func (b *BaseNode) handlePath(pkt *codec.Packet, src transport.PacketSource) {
 		})
 	}
 
-	if pkt.IsFlood() && b.reciprocatePath != nil {
-		reciprocate, consumed := b.reciprocatePath(pkt, src, ct, pathContent)
-		if reciprocate {
-			if err := b.sendReciprocalPath(pkt, secret, ct.ID, pathContent.PathLen, pathContent.Path, reciprocalPathDelay); err != nil {
-				b.log.Debug("failed to send reciprocal path", "error", err)
-			}
-		}
-		if consumed {
-			return
+	if reciprocate {
+		if err := b.sendReciprocalPath(pkt, secret, ct.ID, pathContent.PathLen, pathContent.Path, reciprocalPathDelay); err != nil {
+			b.log.Debug("failed to send reciprocal path", "error", err)
 		}
 	}
 

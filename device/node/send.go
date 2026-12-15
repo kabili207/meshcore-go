@@ -274,11 +274,12 @@ func (n *CompanionNode) sendTxtMsg(to core.MeshCoreID, m txtMsg) (SendResult, er
 
 	// Track before sending so an ACK can't arrive untracked.
 	if m.onACK != nil || m.onTimeout != nil {
-		n.ackTracker.Track(res.ExpectedACK, ack.PendingACK{
-			Peer:      to,
-			OnACK:     m.onACK,
-			OnTimeout: m.onTimeout,
-		})
+		p := ack.PendingACK{Peer: to, OnACK: m.onACK, OnTimeout: m.onTimeout}
+		if m.onTimeout == nil {
+			// Firmware's companion matches a late ACK however long it takes.
+			p.Timeout = -1
+		}
+		n.ackTracker.Track(res.ExpectedACK, p)
 	}
 
 	// Firmware estimates airtime from the packet before routing, when it has

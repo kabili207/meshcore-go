@@ -158,6 +158,17 @@ contain breaking changes; those are called out explicitly below.
   `since` time, as in firmware. `RepeaterNode.DiscoveryModTime` reports that
   time for an `OnRegionsChanged` hook to save, and
   `RepeaterConfig.DiscoveryModTime` restores it.
+- **`BaseNode.ImportAdvert` and `companion.Config.ImportAdvert`.** With it set,
+  IMPORT_CONTACT works as in firmware: the advert is fed back in as if heard,
+  so the auto-add rules, pushes and saved paths apply, and the app gets OK once
+  the packet parses. Frames of 98 bytes or fewer get UNSUPPORTED.
+  `Router.Loopback` and `dedupe.PacketDeduplicator.Forget` do the feeding.
+- `event.LoginResponse.AdminByte` and `Legacy`, and
+  `serial.EncodeLoginSuccessByte` and `EncodeLoginSuccessLegacy`, so
+  LOGIN_SUCCESS carries the server's byte as is (a room sends 2 for a guest)
+  and an old repeater's "OK" gets firmware's 8-byte frame.
+- `ack.MaxUntimed`. A `PendingACK` with a negative `Timeout` never expires;
+  the tracker keeps the newest 8, like firmware's expected-ACK table.
 - `router.Router.SetRegionGatesForward`, which `RoomNode` turns off: as in
   firmware's room server, a room keeps its region map for scopes but forwards
   floods whatever the map says.
@@ -292,12 +303,31 @@ contain breaking changes; those are called out explicitly below.
   sender used a fixed priority, so adverts could crowd out data.
 - **`codec.ParsePathContent` masks the extra type to its low 4 bits**, as
   firmware does; the upper bits are reserved.
+- **The companion matches firmware's chat behavior:**
+  - A message sent without an `OnTimeout` callback is confirmed whenever its
+    ACK arrives, rather than dropped after `ACKTimeout`.
+  - Plain and signed DMs set the sender's `LastMod`, and signed ones (room
+    posts) raise `SyncSince`, so a room login asks only for newer posts.
+  - An auto-added contact is pushed as ADVERT. NEW_ADVERT is only for nodes
+    that weren't stored.
+  - GET_CONTACTS leaves out transient contacts and counts only the rest.
+    END_OF_CONTACTS carries the newest lastmod among the contacts sent, and
+    the since filter also applies when the app sends none (since 0).
+  - The offline queue evicts channel datagrams like channel text when full.
+  - The answer to a path discovery no longer replaces the contact's path or
+    pushes PATH_UPDATED.
+  - No keep-alives are sent, and a login only counts as a connection when
+    the server asks for keep-alives, as firmware v1.19 does.
+    `CompanionConfig.KeepAliveInterval` is deprecated and ignored.
+  - `CompanionNode.Run` no longer floods an advert at startup.
 - **A PATH reply too long for firmware is not sent.** When the path plus the
   reply exceed firmware's 166-byte `MAX_COMBINED_PATH`, `SendReply` returns an
   error and sends nothing, as firmware's `createPathReturn` does.
 
 ### Deprecated
 
+- **`node.CompanionConfig.KeepAliveInterval`.** The companion sends no
+  keep-alives, as in firmware v1.19, so it is ignored.
 - **`router.Config.DefaultReplyScope`.** It stood in for firmware's
   `default_scope` before `region default` was ported. Set a default region
   instead. It still applies when no default region is set, and will be

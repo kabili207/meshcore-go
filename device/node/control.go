@@ -61,3 +61,16 @@ func (b *BaseNode) ShareAdvert(raw []byte) error {
 	b.Router.SendZeroHopWithCodes(pkt, [2]uint16{}) // {0, 0}: firmware's "send this nowhere"
 	return nil
 }
+
+// ImportAdvert feeds a saved advert packet back in as if it had been received
+// flooded, as firmware's importContact does for CMD_IMPORT_CONTACT. The usual
+// advert handling then applies: auto-add rules, events and saved paths.
+func (b *BaseNode) ImportAdvert(raw []byte) error {
+	pkt := &codec.Packet{}
+	if err := pkt.ReadFrom(raw); err != nil || pkt.PayloadType() != codec.PayloadTypeAdvert {
+		return ErrNotAdvert
+	}
+	pkt.Header |= codec.RouteTypeFlood // firmware ORs the flag in, as here
+	b.Router.Loopback(pkt)
+	return nil
+}

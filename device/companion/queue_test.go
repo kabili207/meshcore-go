@@ -119,8 +119,8 @@ func TestGetAdvertPath(t *testing.T) {
 	}
 }
 
-// Firmware onChannelDataRecv queues RESP_CODE_CHANNEL_DATA_RECV, and a full
-// queue does not evict datagrams to make room.
+// Firmware onChannelDataRecv queues RESP_CODE_CHANNEL_DATA_RECV, and
+// isChannelMsg counts it, so a full queue evicts it like channel text.
 func TestChannelDataQueued(t *testing.T) {
 	s, handler := newQueueServer()
 	handler(&event.GroupDataReceived{
@@ -133,6 +133,19 @@ func TestChannelDataQueued(t *testing.T) {
 	want := []byte{serial.RespCodeChannelDataRecv, 0xF8, 0, 0, 0, 3, 0x34, 0x12, 3, 9, 8, 7}
 	if len(msgs) != 1 || !bytes.Equal(msgs[0], want) {
 		t.Errorf("queued %x, want %x", msgs, want)
+	}
+}
+
+func TestChannelDataEvicted(t *testing.T) {
+	s, handler := newQueueServer()
+	handler(&event.GroupDataReceived{ChannelKey: crypto.DefaultChannelKey, Data: []byte{1}})
+	for range offlineQueueSize {
+		handler(&event.TextMessageReceived{Message: "d"})
+	}
+	for _, m := range drain(t, s) {
+		if m[0] == serial.RespCodeChannelDataRecv {
+			t.Fatal("datagram kept in a full queue, want it evicted for a DM")
+		}
 	}
 }
 
