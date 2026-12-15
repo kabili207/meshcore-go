@@ -59,14 +59,14 @@ func ReplyTimestamp(now, commandTS uint32) uint32 {
 // FormatVersion builds the firmware-style "ver" reply: "<version> (Build: <date>)".
 // This matches the firmware's `sprintf(reply, "%s (Build: %s)", ...)` so the apps
 // can parse it. version falls back to FirmwareVersion when empty; buildDate falls
-// back to "unknown" so the "(Build: ...)" portion the apps look for is always
+// back to FirmwareBuildDate so the "(Build: ...)" portion the apps look for is always
 // present.
 func FormatVersion(version, buildDate string) string {
 	if version == "" {
 		version = FirmwareVersion
 	}
 	if buildDate == "" {
-		buildDate = "unknown"
+		buildDate = FirmwareBuildDate
 	}
 	return version + " (Build: " + buildDate + ")"
 }
