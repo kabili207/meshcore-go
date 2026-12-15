@@ -1,13 +1,13 @@
 # Remaining work
 
-The one list of what meshcore-go still lacks compared to MeshCore firmware v1.18.0,
+The one list of what meshcore-go still lacks compared to MeshCore firmware v1.19.0,
 plus a few things to verify. Every item was checked against the code on 2026-10-22.
 When you finish one, delete it here. When you find a new gap, add it here, not in
 the other docs.
 
 For what already works, see [FEATURE_PARITY.md](FEATURE_PARITY.md). For how each
-firmware release was analyzed, see [UPGRADE_1.17.md](UPGRADE_1.17.md) and
-[UPGRADE_1.18.md](UPGRADE_1.18.md).
+firmware release was analyzed, see [UPGRADE_1.17.md](UPGRADE_1.17.md),
+[UPGRADE_1.18.md](UPGRADE_1.18.md) and [UPGRADE_1.19.md](UPGRADE_1.19.md).
 
 ## Companion frame protocol
 
@@ -24,6 +24,18 @@ Relay and reply delays match firmware. Still missing:
 - **No bundled transport implements `transport.ChannelSensor`**, so channel
   sensing never holds a send yet. A serial transport to a radio that reports
   activity would be the first candidate.
+
+## Send queue
+
+The router's send queue has no size limit. Firmware drops packets when its
+shared packet pool runs out (32 packets on the repeater and room server, 16 on
+the companion), but that is a memory limit, not protocol behavior, so Go doesn't
+copy it. A cap that small could also drop valid traffic on a fast transport like
+MQTT.
+
+Low priority: a generous safety cap would stop a stuck or broken transport from
+growing the queue without bound. It should be far above firmware's pool size, so
+it never affects normal traffic.
 
 ## Roles not started
 
