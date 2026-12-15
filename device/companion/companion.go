@@ -221,6 +221,17 @@ type Config struct {
 	// TRACE_DATA. Without it, CMD_SEND_TRACE_PATH returns an error.
 	SendTrace func(ctx context.Context, tag, authCode uint32, flags uint8, path []byte) error
 
+	// The ...Result variants of the request callbacks above report how the
+	// request went out, so SENT carries the real route and timeout. Each one
+	// takes precedence over its older counterpart when both are set. The
+	// CompanionNode methods of the same names fit with a context adapter.
+	SendLoginResult     func(ctx context.Context, to core.MeshCoreID, password string) (RequestResult, error)
+	SendStatusResult    func(ctx context.Context, to core.MeshCoreID) (RequestResult, error)
+	SendTelemetryResult func(ctx context.Context, to core.MeshCoreID) (RequestResult, error)
+	SendBinaryReqResult func(ctx context.Context, to core.MeshCoreID, data []byte) (RequestResult, error)
+	SendAnonReqResult   func(ctx context.Context, to core.MeshCoreID, data []byte) (RequestResult, error)
+	SendTraceResult     func(ctx context.Context, tag, authCode uint32, flags uint8, path []byte) (RequestResult, error)
+
 	// Stats, if set, provides device statistics for GET_STATS (the app polls
 	// this). Without it, GET_STATS still answers with battery and uptime, and
 	// zeroed packet/radio counters.
@@ -297,6 +308,14 @@ type MessageResult struct {
 	EstTimeout  time.Duration
 }
 
+// RequestResult describes a sent request, as returned in SENT. Tag is the
+// request's tag; a login's SENT carries the recipient's pubkey prefix instead.
+type RequestResult struct {
+	Tag        uint32
+	Flood      bool
+	EstTimeout time.Duration
+}
+
 // Stats provides device statistics for GET_STATS. Any field the node does not
 // track may be left zero; the server fills in battery and uptime itself.
 type Stats struct {
@@ -333,13 +352,13 @@ type Server struct {
 	sendRawData   func(ctx context.Context, pathLen uint8, path, data []byte) error
 	sendRawPacket func(ctx context.Context, pkt *codec.Packet, priority uint8) error
 	logout        func(id core.MeshCoreID)
-	sendLogin     func(ctx context.Context, to core.MeshCoreID, password string) error
-	sendStatus    func(ctx context.Context, to core.MeshCoreID) error
-	sendTelemetry func(ctx context.Context, to core.MeshCoreID) (uint32, error)
-	sendBinaryReq func(ctx context.Context, to core.MeshCoreID, data []byte) (uint32, bool, error)
-	sendAnonReq   func(ctx context.Context, to core.MeshCoreID, data []byte) (uint32, bool, error)
+	sendLogin     func(ctx context.Context, to core.MeshCoreID, password string) (RequestResult, error)
+	sendStatus    func(ctx context.Context, to core.MeshCoreID) (RequestResult, error)
+	sendTelemetry func(ctx context.Context, to core.MeshCoreID) (RequestResult, error)
+	sendBinaryReq func(ctx context.Context, to core.MeshCoreID, data []byte) (RequestResult, error)
+	sendAnonReq   func(ctx context.Context, to core.MeshCoreID, data []byte) (RequestResult, error)
 	sendCLIReply  func(ctx context.Context, to core.MeshCoreID, text string, commandTS uint32) error
-	sendTrace     func(ctx context.Context, tag, authCode uint32, flags uint8, path []byte) error
+	sendTrace     func(ctx context.Context, tag, authCode uint32, flags uint8, path []byte) (RequestResult, error)
 	stats         func() Stats
 	exportSelf    func() []byte
 	contactAdvert func(id core.MeshCoreID) []byte
@@ -495,13 +514,13 @@ func NewServer(cfg Config) *Server {
 		sendRawData:   cfg.SendRawData,
 		sendRawPacket: cfg.SendRawPacket,
 		logout:        cfg.Logout,
-		sendLogin:     cfg.SendLogin,
-		sendStatus:    cfg.SendStatus,
-		sendTelemetry: cfg.SendTelemetry,
-		sendBinaryReq: cfg.SendBinaryReq,
-		sendAnonReq:   cfg.SendAnonReq,
+		sendLogin:     loginFunc(cfg),
+		sendStatus:    statusFunc(cfg),
+		sendTelemetry: telemetryFunc(cfg),
+		sendBinaryReq: requestFunc(cfg.SendBinaryReqResult, cfg.SendBinaryReq),
+		sendAnonReq:   requestFunc(cfg.SendAnonReqResult, cfg.SendAnonReq),
 		sendCLIReply:  cfg.SendCLIReply,
-		sendTrace:     cfg.SendTrace,
+		sendTrace:     traceFunc(cfg),
 		stats:         cfg.Stats,
 		exportSelf:    cfg.ExportSelf,
 		contactAdvert: cfg.ContactAdvert,
@@ -1422,13 +1441,15 @@ func (s *Server) sendLoginCmd(ss *session, payload []byte) error {
 		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
 	}
 	password := string(payload[33:])
-	if err := s.sendLogin(ss.ctx, to, password); err != nil {
+	res, err := s.sendLogin(ss.ctx, to, password)
+	if err != nil {
 		s.log.Warn("login send failed", "to", to.String(), "error", err)
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
 	// The app correlates LOGIN_SUCCESS by the target's pubkey prefix; the SENT
 	// frame carries the first 4 pubkey bytes as its expected-ack (firmware parity).
-	return ss.send(serial.EncodeSent(serial.SentTypeFlood, binary.LittleEndian.Uint32(to[:4]), 12000))
+	res.Tag = binary.LittleEndian.Uint32(to[:4])
+	return ss.send(encodeRequestSent(res))
 }
 
 // pushLoginSuccess emits PUSH_CODE_LOGIN_SUCCESS from a login response event.
@@ -1455,11 +1476,12 @@ func (s *Server) sendStatusReq(ss *session, payload []byte) error {
 	if s.node.Contacts().GetByPubKey(to) == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
 	}
-	if err := s.sendStatus(ss.ctx, to); err != nil {
+	res, err := s.sendStatus(ss.ctx, to)
+	if err != nil {
 		s.log.Warn("status request failed", "to", to.String(), "error", err)
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
-	return ss.send(serial.EncodeSent(serial.SentTypeFlood, binary.LittleEndian.Uint32(to[:4]), 12000))
+	return ss.send(encodeRequestSent(res))
 }
 
 // pushStatusResponse emits PUSH_CODE_STATUS_RESPONSE from a status response event.
@@ -1487,12 +1509,12 @@ func (s *Server) sendTelemetryReq(ss *session, payload []byte) error {
 	if s.node.Contacts().GetByPubKey(to) == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
 	}
-	tag, err := s.sendTelemetry(ss.ctx, to)
+	res, err := s.sendTelemetry(ss.ctx, to)
 	if err != nil {
 		s.log.Warn("telemetry request failed", "to", to.String(), "error", err)
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
-	return ss.send(serial.EncodeSent(serial.SentTypeFlood, tag, 12000))
+	return ss.send(encodeRequestSent(res))
 }
 
 // selfTelemetry is the CayenneLPP reading firmware always reports for itself:
@@ -1521,21 +1543,20 @@ func (s *Server) sendBinaryReqCmd(ss *session, payload []byte) error {
 	if s.node.Contacts().GetByPubKey(to) == nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeNotFound))
 	}
-	tag, flood, err := s.sendBinaryReq(ss.ctx, to, payload[33:])
+	res, err := s.sendBinaryReq(ss.ctx, to, payload[33:])
 	if err != nil {
 		s.log.Warn("binary request failed", "to", to.String(), "error", err)
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
-	return ss.send(s.encodeRequestSent(tag, flood))
+	return ss.send(encodeRequestSent(res))
 }
 
-// encodeRequestSent builds the SENT reply for a request whose answer arrives
-// later as a BINARY_RESPONSE push.
-func (s *Server) encodeRequestSent(tag uint32, flood bool) []byte {
-	if flood {
-		return serial.EncodeSent(serial.SentTypeFlood, tag, 12000)
+func encodeRequestSent(res RequestResult) []byte {
+	var sentType uint8 = serial.SentTypeDirect
+	if res.Flood {
+		sentType = serial.SentTypeFlood
 	}
-	return serial.EncodeSent(serial.SentTypeDirect, tag, 4000)
+	return serial.EncodeSent(sentType, res.Tag, uint32(res.EstTimeout.Milliseconds()))
 }
 
 // sendAnonReqCmd handles CMD_SEND_ANON_REQ: [cmd][pubkey 32][request data].
@@ -1550,12 +1571,12 @@ func (s *Server) sendAnonReqCmd(ss *session, payload []byte) error {
 	}
 	var to core.MeshCoreID
 	copy(to[:], payload[1:33])
-	tag, flood, err := s.sendAnonReq(ss.ctx, to, payload[33:])
+	res, err := s.sendAnonReq(ss.ctx, to, payload[33:])
 	if err != nil {
 		s.log.Warn("anon request failed", "to", to.String(), "error", err)
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
-	return ss.send(s.encodeRequestSent(tag, flood))
+	return ss.send(encodeRequestSent(res))
 }
 
 // sendTracePath handles CMD_SEND_TRACE_PATH: send a trace with the app's tag and
@@ -1568,12 +1589,14 @@ func (s *Server) sendTracePath(ss *session, payload []byte) error {
 	if err != nil {
 		return ss.send(serial.EncodeErr(serial.ErrCodeIllegalArg))
 	}
-	if err := s.sendTrace(ss.ctx, tag, authCode, flags, path); err != nil {
+	res, err := s.sendTrace(ss.ctx, tag, authCode, flags, path)
+	if err != nil {
 		s.log.Warn("trace failed", "error", err)
 		return ss.send(serial.EncodeErr(serial.ErrCodeTableFull))
 	}
-	// A trace is sent direct; the app correlates the TRACE_DATA reply by tag.
-	return ss.send(serial.EncodeSent(serial.SentTypeDirect, tag, 12000))
+	// Firmware reports a trace as direct, correlated by the app's own tag.
+	res.Tag, res.Flood = tag, false
+	return ss.send(encodeRequestSent(res))
 }
 
 // pushTraceData emits PUSH_CODE_TRACE_DATA from a completed-trace event.

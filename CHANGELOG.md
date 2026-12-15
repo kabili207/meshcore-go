@@ -169,6 +169,15 @@ contain breaking changes; those are called out explicitly below.
   and an old repeater's "OK" gets firmware's 8-byte frame.
 - `ack.MaxUntimed`. A `PendingACK` with a negative `Timeout` never expires;
   the tracker keeps the newest 8, like firmware's expected-ACK table.
+- **Request results with the real route and timeout.** `node.RequestResult`
+  and the `CompanionNode` methods `SendLoginResult`, `SendStatusReqResult`,
+  `SendTelemetryReqResult`, `SendBinaryReqResult`, `SendAnonReqResult` and
+  `SendTraceResult` report the tag, whether the request flooded, and
+  firmware's reply timeout for it. The matching `companion.Config` callbacks
+  (`SendLoginResult` and so on, with `companion.RequestResult`) take
+  precedence over the older ones, so SENT carries those values as in
+  firmware. With only the older callbacks set, SENT keeps the fixed 12 s
+  flood and 4 s direct timeouts.
 - `router.Router.SetRegionGatesForward`, which `RoomNode` turns off: as in
   firmware's room server, a room keeps its region map for scopes but forwards
   floods whatever the map says.
@@ -320,6 +329,9 @@ contain breaking changes; those are called out explicitly below.
     the server asks for keep-alives, as firmware v1.19 does.
     `CompanionConfig.KeepAliveInterval` is deprecated and ignored.
   - `CompanionNode.Run` no longer floods an advert at startup.
+  - With `SendStatusResult` set, a status request's SENT carries the request
+    tag rather than the recipient's pubkey prefix, and a trace's SENT carries
+    firmware's direct timeout for the path.
 - **A PATH reply too long for firmware is not sent.** When the path plus the
   reply exceed firmware's 166-byte `MAX_COMBINED_PATH`, `SendReply` returns an
   error and sends nothing, as firmware's `createPathReturn` does.

@@ -223,28 +223,26 @@ func run() error {
 				BatteryMilliVolts: batteryMilliVolts,
 			})
 		},
-		SendLogin: func(_ context.Context, to core.MeshCoreID, password string) error {
-			_, err := comp.SendLogin(to, password)
-			return err
+		SendLoginResult: func(_ context.Context, to core.MeshCoreID, password string) (companion.RequestResult, error) {
+			return requestResult(comp.SendLoginResult(to, password))
 		},
-		SendStatus: func(_ context.Context, to core.MeshCoreID) error {
-			_, err := comp.SendStatusReq(to)
-			return err
+		SendStatusResult: func(_ context.Context, to core.MeshCoreID) (companion.RequestResult, error) {
+			return requestResult(comp.SendStatusReqResult(to))
 		},
-		SendTelemetry: func(_ context.Context, to core.MeshCoreID) (uint32, error) {
-			return comp.SendTelemetryReq(to)
+		SendTelemetryResult: func(_ context.Context, to core.MeshCoreID) (companion.RequestResult, error) {
+			return requestResult(comp.SendTelemetryReqResult(to))
 		},
-		SendBinaryReq: func(_ context.Context, to core.MeshCoreID, data []byte) (uint32, bool, error) {
-			return comp.SendBinaryReq(to, data)
+		SendBinaryReqResult: func(_ context.Context, to core.MeshCoreID, data []byte) (companion.RequestResult, error) {
+			return requestResult(comp.SendBinaryReqResult(to, data))
 		},
-		SendAnonReq: func(_ context.Context, to core.MeshCoreID, data []byte) (uint32, bool, error) {
-			return comp.SendAnonReq(to, data)
+		SendAnonReqResult: func(_ context.Context, to core.MeshCoreID, data []byte) (companion.RequestResult, error) {
+			return requestResult(comp.SendAnonReqResult(to, data))
 		},
 		SendCLIReply: func(_ context.Context, to core.MeshCoreID, text string, commandTS uint32) error {
 			return comp.SendCLIReply(to, text, commandTS)
 		},
-		SendTrace: func(_ context.Context, tag, authCode uint32, flags uint8, path []byte) error {
-			return comp.SendTrace(tag, authCode, flags, path)
+		SendTraceResult: func(_ context.Context, tag, authCode uint32, flags uint8, path []byte) (companion.RequestResult, error) {
+			return requestResult(comp.SendTraceResult(tag, authCode, flags, path))
 		},
 		SetFloodScope: comp.SetSendScope,
 		SendControlData: func(_ context.Context, data []byte) error {
@@ -403,4 +401,8 @@ func loadOrCreateKey(path string) (ed25519.PrivateKey, error) {
 	}
 	slog.Info("generated new node key", "path", path)
 	return priv, nil
+}
+
+func requestResult(r node.RequestResult, err error) (companion.RequestResult, error) {
+	return companion.RequestResult(r), err
 }

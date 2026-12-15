@@ -62,7 +62,7 @@ func (n *CompanionNode) SendPathDiscoveryReq(to core.MeshCoreID) (tag uint32, es
 	pkt := codec.NewPacket(codec.PayloadTypeReq, codec.RouteTypeFlood, payload)
 	// Always flood, even if a (possibly stale) direct path is known.
 	n.base.Router.SendFloodScoped(pkt)
-	return tag, n.floodTimeout(pkt), nil
+	return tag, floodTimeout(n.airtimeMS(pkt)), nil
 }
 
 // shouldReciprocatePath reports whether a flooded PATH should get a reciprocal
@@ -87,21 +87,23 @@ func (n *CompanionNode) shouldReciprocatePath(pkt *codec.Packet, src transport.P
 	return true, false
 }
 
-// floodTimeout is how long to wait for a reply to a flooded packet (firmware
-// calcFloodTimeoutMillisFor), from its airtime before routing.
-func (n *CompanionNode) floodTimeout(pkt *codec.Packet) time.Duration {
-	airtimeMS := uint32(n.base.Router.Radio().Airtime(2 + len(pkt.Payload)).Milliseconds())
-	return time.Duration(sendTimeoutBaseMS+floodTimeoutFactor*airtimeMS) * time.Millisecond
-}
-
 // SendTrace broadcasts a TRACE along the given relay-hash route, collecting the
 // per-hop SNR. When the trace returns it is delivered as a TraceReceived event
 // matched by tag. The caller supplies tag (a correlation id it chooses) and
 // authCode. flags encodes the relay hash size in its lower two bits; path is the
 // concatenated relay hashes of the round trip.
 func (n *CompanionNode) SendTrace(tag, authCode uint32, flags uint8, path []byte) error {
+	_, err := n.SendTraceResult(tag, authCode, flags, path)
+	return err
+}
+
+// SendTraceResult is SendTrace reporting the reply timeout too. A trace is
+// always direct, and firmware counts one hop per relay hash in path.
+func (n *CompanionNode) SendTraceResult(tag, authCode uint32, flags uint8, path []byte) (RequestResult, error) {
 	payload := codec.BuildTracePayload(tag, authCode, flags, path)
 	pkt := codec.NewPacket(codec.PayloadTypeTrace, codec.RouteTypeDirect, payload)
+	hops := uint8(len(path) >> (flags & 0x03))
+	res := RequestResult{Tag: tag, EstTimeout: directTimeout(n.airtimeMS(pkt), hops)}
 	n.base.Router.SendTrace(pkt)
-	return nil
+	return res, nil
 }

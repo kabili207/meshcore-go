@@ -282,15 +282,12 @@ func (n *CompanionNode) sendTxtMsg(to core.MeshCoreID, m txtMsg) (SendResult, er
 		n.ackTracker.Track(res.ExpectedACK, p)
 	}
 
-	// Firmware estimates airtime from the packet before routing, when it has
-	// no path or transport codes yet (getRawLength: 2 + payload).
-	airtimeMS := uint32(n.base.Router.Radio().Airtime(2 + len(pkt.Payload)).Milliseconds())
+	airtimeMS := n.airtimeMS(pkt)
 
 	ct := n.base.contacts.GetByPubKey(to)
 	if ct != nil && ct.HasDirectPath() {
 		n.base.Router.SendDirectPath(pkt, ct.OutPathLen, ct.OutPath, m.delay)
-		hops := uint32(ct.OutPathLen & 63)
-		res.EstTimeout = time.Duration(sendTimeoutBaseMS+(airtimeMS*directPerHopFactor+directPerHopExtraMS)*(hops+1)) * time.Millisecond
+		res.EstTimeout = directTimeout(airtimeMS, ct.OutPathLen)
 	} else {
 		if m.scope != nil {
 			n.base.Router.SendFloodWithKeyDelayed(pkt, *m.scope, m.delay)
@@ -298,7 +295,7 @@ func (n *CompanionNode) sendTxtMsg(to core.MeshCoreID, m txtMsg) (SendResult, er
 			n.base.Router.SendFloodScopedDelayed(pkt, m.delay)
 		}
 		res.Flood = true
-		res.EstTimeout = n.floodTimeout(pkt)
+		res.EstTimeout = floodTimeout(airtimeMS)
 	}
 
 	n.log.Debug("sent text",
@@ -316,6 +313,24 @@ const (
 	directPerHopFactor  = 6
 	directPerHopExtraMS = 250
 )
+
+// airtimeMS estimates pkt's airtime as firmware does before routing, when it
+// has no path or transport codes yet (getRawLength: 2 + payload).
+func (n *CompanionNode) airtimeMS(pkt *codec.Packet) uint32 {
+	return uint32(n.base.Router.Radio().Airtime(2 + len(pkt.Payload)).Milliseconds())
+}
+
+// floodTimeout is firmware's calcFloodTimeoutMillisFor.
+func floodTimeout(airtimeMS uint32) time.Duration {
+	return time.Duration(sendTimeoutBaseMS+floodTimeoutFactor*airtimeMS) * time.Millisecond
+}
+
+// directTimeout is firmware's calcDirectTimeoutMillisFor, which counts the low
+// 6 bits of pathLen as hops.
+func directTimeout(airtimeMS uint32, pathLen uint8) time.Duration {
+	hops := uint32(pathLen & 63)
+	return time.Duration(sendTimeoutBaseMS+(airtimeMS*directPerHopFactor+directPerHopExtraMS)*(hops+1)) * time.Millisecond
+}
 
 // SendCLIReply answers a remote CLI command (TXT_TYPE_CLI_COMMAND) with its
 // reply as TXT_TYPE_CLI, the way firmware's onCLICommandRecv does. The reply

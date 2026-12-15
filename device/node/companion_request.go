@@ -3,6 +3,7 @@ package node
 import (
 	"encoding/binary"
 	"fmt"
+	"time"
 
 	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
@@ -11,51 +12,57 @@ import (
 	"github.com/kabili207/meshcore-go/device/event"
 )
 
+// RequestResult describes a sent request as firmware reports it to the app in
+// RESP_CODE_SENT: its tag, whether it was flooded, and how long to wait.
+type RequestResult struct {
+	Tag        uint32
+	Flood      bool
+	EstTimeout time.Duration
+}
+
 // SendTelemetryReq requests CayenneLPP telemetry from a peer (repeater, room
 // server, or sensor). The reply arrives as a TelemetryResponse event. Returns
 // the request tag, which also correlates the response.
 func (n *CompanionNode) SendTelemetryReq(to core.MeshCoreID) (uint32, error) {
-	secret, err := n.base.Contacts().GetSharedSecret(to)
-	if err != nil {
-		return 0, fmt.Errorf("shared secret: %w", err)
-	}
+	res, err := n.SendTelemetryReqResult(to)
+	return res.Tag, err
+}
 
-	tag := n.clk.GetCurrentTimeUnique()
+// SendTelemetryReqResult is SendTelemetryReq reporting the route and reply
+// timeout too.
+func (n *CompanionNode) SendTelemetryReqResult(to core.MeshCoreID) (RequestResult, error) {
 	// Request data is a 4-byte reserved field; the first byte is the inverted
 	// permission mask. Zero requests all telemetry the peer permits.
 	var reqData [4]byte
-	content := codec.BuildRequestContent(tag, codec.ReqTypeGetTelemetry, reqData[:])
-	if _, err := n.sendRequestContent(to, secret, content); err != nil {
-		return 0, fmt.Errorf("telemetry request: %w", err)
+	res, err := n.sendRequest(to, append([]byte{codec.ReqTypeGetTelemetry}, reqData[:]...))
+	if err != nil {
+		return RequestResult{}, fmt.Errorf("telemetry request: %w", err)
 	}
-
 	n.pendingMu.Lock()
-	n.pendingTelemetry[tag] = to
+	n.pendingTelemetry[res.Tag] = to
 	n.pendingMu.Unlock()
-
-	return tag, nil
+	return res, nil
 }
 
 // SendStatusReq requests device status (RepeaterStats) from a repeater or room
 // server. The reply arrives as a StatusResponse event. Returns the request tag,
 // which also correlates the response.
 func (n *CompanionNode) SendStatusReq(to core.MeshCoreID) (uint32, error) {
-	secret, err := n.base.Contacts().GetSharedSecret(to)
+	res, err := n.SendStatusReqResult(to)
+	return res.Tag, err
+}
+
+// SendStatusReqResult is SendStatusReq reporting the route and reply timeout
+// too.
+func (n *CompanionNode) SendStatusReqResult(to core.MeshCoreID) (RequestResult, error) {
+	res, err := n.sendRequest(to, []byte{codec.ReqTypeGetStats})
 	if err != nil {
-		return 0, fmt.Errorf("shared secret: %w", err)
+		return RequestResult{}, fmt.Errorf("status request: %w", err)
 	}
-
-	tag := n.clk.GetCurrentTimeUnique()
-	content := codec.BuildRequestContent(tag, codec.ReqTypeGetStats, nil)
-	if _, err := n.sendRequestContent(to, secret, content); err != nil {
-		return 0, fmt.Errorf("status request: %w", err)
-	}
-
 	n.pendingMu.Lock()
-	n.pendingStatus[tag] = to
+	n.pendingStatus[res.Tag] = to
 	n.pendingMu.Unlock()
-
-	return tag, nil
+	return res, nil
 }
 
 // SendBinaryReq sends a request whose body the caller supplies, starting with
@@ -63,28 +70,24 @@ func (n *CompanionNode) SendStatusReq(to core.MeshCoreID) (uint32, error) {
 // BinaryResponse event. Returns the request tag and whether the request was
 // flooded (no direct path to the peer).
 func (n *CompanionNode) SendBinaryReq(to core.MeshCoreID, data []byte) (tag uint32, flood bool, err error) {
+	res, err := n.SendBinaryReqResult(to, data)
+	return res.Tag, res.Flood, err
+}
+
+// SendBinaryReqResult is SendBinaryReq reporting the reply timeout too.
+func (n *CompanionNode) SendBinaryReqResult(to core.MeshCoreID, data []byte) (RequestResult, error) {
 	// Firmware's sendRequest limit: room for the tag and cipher padding.
 	if len(data) > codec.MaxPacketPayload-16 {
-		return 0, false, fmt.Errorf("request data too long: %d bytes", len(data))
+		return RequestResult{}, fmt.Errorf("request data too long: %d bytes", len(data))
 	}
-	secret, err := n.base.Contacts().GetSharedSecret(to)
+	res, err := n.sendRequest(to, data)
 	if err != nil {
-		return 0, false, fmt.Errorf("shared secret: %w", err)
+		return RequestResult{}, fmt.Errorf("binary request: %w", err)
 	}
-
-	tag = n.clk.GetCurrentTimeUnique()
-	content := make([]byte, 4+len(data))
-	binary.LittleEndian.PutUint32(content, tag)
-	copy(content[4:], data)
-	if flood, err = n.sendRequestContent(to, secret, content); err != nil {
-		return 0, false, fmt.Errorf("binary request: %w", err)
-	}
-
 	n.pendingMu.Lock()
-	n.pendingBinary[tag] = to
+	n.pendingBinary[res.Tag] = to
 	n.pendingMu.Unlock()
-
-	return tag, flood, nil
+	return res, nil
 }
 
 // maxAnonReqData is the most request data an ANON_REQ can carry: the payload
@@ -101,59 +104,71 @@ const maxAnonReqData = 140
 // Like firmware, a target that isn't a contact is first added as a transient
 // contact with a zero-hop path. That is also what lets us decrypt the reply.
 func (n *CompanionNode) SendAnonReq(to core.MeshCoreID, data []byte) (tag uint32, flood bool, err error) {
+	res, err := n.SendAnonReqResult(to, data)
+	return res.Tag, res.Flood, err
+}
+
+// SendAnonReqResult is SendAnonReq reporting the reply timeout too.
+func (n *CompanionNode) SendAnonReqResult(to core.MeshCoreID, data []byte) (RequestResult, error) {
 	if len(data) > maxAnonReqData {
-		return 0, false, fmt.Errorf("request data too long: %d bytes", len(data))
+		return RequestResult{}, fmt.Errorf("request data too long: %d bytes", len(data))
 	}
 	contacts := n.base.Contacts()
 	ct := contacts.GetByPubKey(to)
 	if ct == nil {
+		var err error
 		if ct, err = contacts.AddContact(&contact.ContactInfo{
 			ID:         to,
 			Type:       codec.NodeTypeNone,
 			OutPathLen: 0, // zero-hop direct, firmware's default for an anon contact
 			LastMod:    n.clk.GetCurrentTime(),
 		}); err != nil {
-			return 0, false, fmt.Errorf("add anon contact: %w", err)
+			return RequestResult{}, fmt.Errorf("add anon contact: %w", err)
 		}
 	}
 	secret, err := contacts.GetSharedSecret(to)
 	if err != nil {
-		return 0, false, fmt.Errorf("shared secret: %w", err)
+		return RequestResult{}, fmt.Errorf("shared secret: %w", err)
 	}
 
-	tag = n.clk.GetCurrentTimeUnique()
+	res := RequestResult{Tag: n.clk.GetCurrentTimeUnique()}
 	plaintext := make([]byte, 4+len(data))
-	binary.LittleEndian.PutUint32(plaintext, tag)
+	binary.LittleEndian.PutUint32(plaintext, res.Tag)
 	copy(plaintext[4:], data)
 	encrypted, err := crypto.EncryptAddressedWithSecret(plaintext, secret)
 	if err != nil {
-		return 0, false, fmt.Errorf("encrypt anon request: %w", err)
+		return RequestResult{}, fmt.Errorf("encrypt anon request: %w", err)
 	}
 	mac, ciphertext := codec.SplitMAC(encrypted)
 	payload := codec.BuildAnonReqPayload(to.Hash(), n.base.PublicKey(), mac, ciphertext)
-	n.sendToContact(codec.NewPacket(codec.PayloadTypeAnonReq, codec.RouteTypeFlood, payload), ct)
+	res.Flood, res.EstTimeout = n.sendToContact(codec.NewPacket(codec.PayloadTypeAnonReq, codec.RouteTypeFlood, payload), ct)
 
 	n.pendingMu.Lock()
-	n.pendingBinary[tag] = to
+	n.pendingBinary[res.Tag] = to
 	n.pendingMu.Unlock()
-
-	return tag, !ct.HasDirectPath(), nil
+	return res, nil
 }
 
-// sendRequestContent encrypts a REQ body for to and sends it, direct when a path
-// is known and flooded otherwise. Reports whether it flooded.
-func (n *CompanionNode) sendRequestContent(to core.MeshCoreID, secret, content []byte) (bool, error) {
+// sendRequest sends a REQ whose body (request type, then data) follows a fresh
+// tag, direct when a path is known and flooded otherwise.
+func (n *CompanionNode) sendRequest(to core.MeshCoreID, body []byte) (RequestResult, error) {
+	secret, err := n.base.Contacts().GetSharedSecret(to)
+	if err != nil {
+		return RequestResult{}, fmt.Errorf("shared secret: %w", err)
+	}
+	res := RequestResult{Tag: n.clk.GetCurrentTimeUnique()}
+	content := binary.LittleEndian.AppendUint32(nil, res.Tag)
+	content = append(content, body...)
 	encrypted, err := crypto.EncryptAddressedWithSecret(content, secret)
 	if err != nil {
-		return false, fmt.Errorf("encrypt: %w", err)
+		return RequestResult{}, fmt.Errorf("encrypt: %w", err)
 	}
 	mac, ciphertext := codec.SplitMAC(encrypted)
 	selfID := n.base.ID()
 	payload := codec.BuildAddressedPayload(to.Hash(), selfID.Hash(), mac, ciphertext)
 	pkt := codec.NewPacket(codec.PayloadTypeReq, codec.RouteTypeFlood, payload)
-	ct := n.base.Contacts().GetByPubKey(to)
-	n.sendToContact(pkt, ct)
-	return ct == nil || !ct.HasDirectPath(), nil
+	res.Flood, res.EstTimeout = n.sendToContact(pkt, n.base.Contacts().GetByPubKey(to))
+	return res, nil
 }
 
 // handleBinaryResponse promotes a response matching a pending binary request

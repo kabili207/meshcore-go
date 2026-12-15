@@ -23,13 +23,20 @@ const maxLoginPasswordLen = 15
 // response a LoginResponse event fires and the server is tracked for keep-alive.
 // Returns the login send time (also used as an internal correlation key).
 func (n *CompanionNode) SendLogin(to core.MeshCoreID, password string) (uint32, error) {
+	res, err := n.SendLoginResult(to, password)
+	return res.Tag, err
+}
+
+// SendLoginResult is SendLogin reporting the route and reply timeout too. Its
+// Tag is the login send time.
+func (n *CompanionNode) SendLoginResult(to core.MeshCoreID, password string) (RequestResult, error) {
 	ct := n.base.Contacts().GetByPubKey(to)
 	if ct == nil {
-		return 0, fmt.Errorf("unknown contact %s", to)
+		return RequestResult{}, fmt.Errorf("unknown contact %s", to)
 	}
 	secret, err := n.base.Contacts().GetSharedSecret(to)
 	if err != nil {
-		return 0, fmt.Errorf("shared secret: %w", err)
+		return RequestResult{}, fmt.Errorf("shared secret: %w", err)
 	}
 
 	now := n.clk.GetCurrentTimeUnique()
@@ -51,19 +58,20 @@ func (n *CompanionNode) SendLogin(to core.MeshCoreID, password string) (uint32, 
 
 	encrypted, err := crypto.EncryptAddressedWithSecret(plaintext, secret)
 	if err != nil {
-		return 0, fmt.Errorf("encrypt login: %w", err)
+		return RequestResult{}, fmt.Errorf("encrypt login: %w", err)
 	}
 	mac, ciphertext := codec.SplitMAC(encrypted)
 	selfPub := n.base.PublicKey()
 	payload := codec.BuildAnonReqPayload(to.Hash(), selfPub, mac, ciphertext)
 	pkt := codec.NewPacket(codec.PayloadTypeAnonReq, codec.RouteTypeFlood, payload)
-	n.sendToContact(pkt, ct)
+	res := RequestResult{Tag: now}
+	res.Flood, res.EstTimeout = n.sendToContact(pkt, ct)
 
 	n.pendingMu.Lock()
 	n.pendingLogins[to] = now
 	n.pendingMu.Unlock()
 
-	return now, nil
+	return res, nil
 }
 
 // SendKeepAlive sends a keep-alive request to a logged-in server and tracks the
@@ -112,13 +120,16 @@ func (n *CompanionNode) Logout(id core.MeshCoreID) {
 }
 
 // sendToContact routes a packet directly when a path to the contact is known,
-// otherwise floods it.
-func (n *CompanionNode) sendToContact(pkt *codec.Packet, ct *contact.ContactInfo) {
+// otherwise floods it, and reports the route and reply timeout as firmware's
+// sendLogin and sendRequest do.
+func (n *CompanionNode) sendToContact(pkt *codec.Packet, ct *contact.ContactInfo) (flood bool, estTimeout time.Duration) {
+	airtimeMS := n.airtimeMS(pkt)
 	if ct != nil && ct.HasDirectPath() {
 		n.base.Router.SendDirectPath(pkt, ct.OutPathLen, ct.OutPath, 0)
-	} else {
-		n.base.Router.SendFloodScoped(pkt)
+		return false, directTimeout(airtimeMS, ct.OutPathLen)
 	}
+	n.base.Router.SendFloodScoped(pkt)
+	return true, floodTimeout(airtimeMS)
 }
 
 // onInternalEvent watches responses for login correlation and liveness.
