@@ -10,5 +10,8 @@ const lppVoltage = 116
 // the battery on ChannelSelf ahead of any sensor readings.
 func AppendVoltage(b []byte, channel uint8, milliVolts uint16) []byte {
 	b = append(b, channel, lppVoltage)
-	return binary.BigEndian.AppendUint16(b, milliVolts/10)
+	// Firmware passes volts as a float and CayenneLPP truncates volts*100, so
+	// some readings land 0.01 V below milliVolts/10 (4200 mV gives 4.19 V).
+	volts := float32(milliVolts) / 1000
+	return binary.BigEndian.AppendUint16(b, uint16(volts*100))
 }

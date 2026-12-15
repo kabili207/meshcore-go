@@ -378,6 +378,10 @@ contain breaking changes; those are called out explicitly below.
 
   `set radio` still replies `OK` rather than `OK - reboot to apply`, because
   the change takes effect immediately.
+- **Battery voltage rounds as in firmware.** Firmware converts millivolts to
+  volts as a float before CayenneLPP truncates to 0.01 V, so some readings come
+  out 0.01 V low: 4200 mV is reported as 4.19 V. `telemetry.AppendVoltage` now
+  does the same.
 - **A PATH reply too long for firmware is not sent.** When the path plus the
   reply exceed firmware's 166-byte `MAX_COMBINED_PATH`, `SendReply` returns an
   error and sends nothing, as firmware's `createPathReturn` does.

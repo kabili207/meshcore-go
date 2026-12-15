@@ -1445,9 +1445,9 @@ func TestSendTelemetrySelf(t *testing.T) {
 		t.Error("self telemetry prefix should be our own pubkey")
 	}
 	// Firmware always adds the battery voltage: channel 1, LPP voltage (116),
-	// 4.20 V in 0.01 V units.
-	if !bytes.Equal(resp[0][8:], []byte{1, 116, 0x01, 0xA4}) {
-		t.Errorf("self telemetry LPP = %x, want 0174 01a4", resp[0][8:])
+	// in 0.01 V units. Its float math turns 4200 mV into 4.19 V.
+	if !bytes.Equal(resp[0][8:], []byte{1, 116, 0x01, 0xA3}) {
+		t.Errorf("self telemetry LPP = %x, want 0174 01a3", resp[0][8:])
 	}
 }
 

@@ -49,11 +49,6 @@ it never affects normal traffic.
 
 ## To verify
 
-- **Battery voltage rounding.** `telemetry.AppendVoltage` matches firmware's
-  CayenneLPP encoding (type 116, 2 bytes big-endian, 0.01 V), but rounds
-  differently. Firmware computes `(mV / 1000.0f) * 100` in single-precision
-  float and truncates, so 307 of the 65,536 possible millivolt values come out
-  0.01 V lower than Go's `mV / 10`. For example, 4200 mV reads as 4.19 V.
 - **The companion against the official app.** Check that the path hash setting
   sticks, channel sends show the node name, a room server post shows the right
   author, a DM retry doesn't duplicate, and the manual-add toggle survives a
