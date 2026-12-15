@@ -57,16 +57,9 @@ Relay and reply delays match firmware. Still missing:
 
 Found while working here, but the fixes belong to other projects:
 
-- **mesh-bridge**, after the next meshcore-go release: drop `mcSendMu` and the
-  `SetSendScope`/`ClearSendScope` calls in `sendToMeshCore`, and pass each
-  mapping's `regionKey` per send through `BaseNode.SendGroupText`.
-
 - **mesh-bridge** keeps its own `meshcore_nodes` table. It can implement
   `nodedir.Store` on it and record through a `nodedir.Directory`, which adds the
   replay check its `handleAdvert` lacks.
-- **meshcore-room-server** still has its own `observer/` package. Switch it to
-  `device/observer` (`RoomName` becomes `Name`, set `Model`, and adapt `Stats`)
-  and delete the copy.
 - **mesh-mqtt-server** only lets non-observer clients read `packets` and `status`
   (`pkg/hooks/meshcore_observer.go`), so tools can't subscribe to `raw` or
   `neighbors`.
