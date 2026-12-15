@@ -81,7 +81,7 @@ func TestNewTransportCodeValidator_Match(t *testing.T) {
 
 	pkt := &codec.Packet{
 		Header:  (codec.PayloadTypeTxtMsg << codec.PHTypeShift) | codec.RouteTypeTransportFlood,
-		Payload: []byte{0x01, 0x02, 0x03},
+		Payload: []byte{0x01, 0x02, 0x03, 0x04, 0x05},
 	}
 	pkt.TransportCodes[0] = key.CalcTransportCode(pkt)
 
@@ -96,7 +96,7 @@ func TestNewTransportCodeValidator_Mismatch(t *testing.T) {
 
 	pkt := &codec.Packet{
 		Header:  (codec.PayloadTypeTxtMsg << codec.PHTypeShift) | codec.RouteTypeTransportFlood,
-		Payload: []byte{0x01, 0x02, 0x03},
+		Payload: []byte{0x01, 0x02, 0x03, 0x04, 0x05},
 	}
 	pkt.TransportCodes[0] = 0x1234 // wrong code
 
@@ -112,7 +112,7 @@ func TestNewTransportCodeValidator_MultipleKeys(t *testing.T) {
 
 	pkt := &codec.Packet{
 		Header:  (codec.PayloadTypeTxtMsg << codec.PHTypeShift) | codec.RouteTypeTransportFlood,
-		Payload: []byte{0x01, 0x02, 0x03},
+		Payload: []byte{0x01, 0x02, 0x03, 0x04, 0x05},
 	}
 	// Set code matching key2 but not key1
 	pkt.TransportCodes[0] = key2.CalcTransportCode(pkt)
@@ -139,7 +139,7 @@ func TestHandlePacket_TransportCodeDrop(t *testing.T) {
 
 	pkt := &codec.Packet{
 		Header:  (codec.PayloadTypeTxtMsg << codec.PHTypeShift) | codec.RouteTypeTransportFlood,
-		Payload: []byte{0x01, 0x02, 0x03},
+		Payload: []byte{0x01, 0x02, 0x03, 0x04, 0x05},
 	}
 	pkt.TransportCodes[0] = 0xBEEF // wrong code
 
@@ -170,7 +170,7 @@ func TestHandlePacket_TransportCodeAccept(t *testing.T) {
 
 	pkt := &codec.Packet{
 		Header:  (codec.PayloadTypeTxtMsg << codec.PHTypeShift) | codec.RouteTypeTransportFlood,
-		Payload: []byte{0x01, 0x02, 0x03},
+		Payload: []byte{0x01, 0x02, 0x03, 0x04, 0x05},
 	}
 	pkt.TransportCodes[0] = key.CalcTransportCode(pkt)
 
@@ -214,7 +214,7 @@ func TestHandlePacket_NilValidatorPassesTransportCodes(t *testing.T) {
 
 	pkt := &codec.Packet{
 		Header:  (codec.PayloadTypeTxtMsg << codec.PHTypeShift) | codec.RouteTypeTransportFlood,
-		Payload: []byte{0x01, 0x02, 0x03},
+		Payload: []byte{0x01, 0x02, 0x03, 0x04, 0x05},
 	}
 	pkt.TransportCodes[0] = 0x1234
 
@@ -237,7 +237,7 @@ func TestHandlePacket_TransportCodeNotConsumeDedup(t *testing.T) {
 
 	pkt := &codec.Packet{
 		Header:  (codec.PayloadTypeTxtMsg << codec.PHTypeShift) | codec.RouteTypeTransportFlood,
-		Payload: []byte{0x01, 0x02, 0x03},
+		Payload: []byte{0x01, 0x02, 0x03, 0x04, 0x05},
 	}
 	pkt.TransportCodes[0] = 0xBEEF // wrong code — rejected
 
@@ -246,7 +246,7 @@ func TestHandlePacket_TransportCodeNotConsumeDedup(t *testing.T) {
 	// Now send the same payload with correct code — should NOT be deduped
 	pkt2 := &codec.Packet{
 		Header:  (codec.PayloadTypeTxtMsg << codec.PHTypeShift) | codec.RouteTypeTransportFlood,
-		Payload: []byte{0x01, 0x02, 0x03},
+		Payload: []byte{0x01, 0x02, 0x03, 0x04, 0x05},
 	}
 	pkt2.TransportCodes[0] = key.CalcTransportCode(pkt2)
 

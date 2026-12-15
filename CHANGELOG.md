@@ -86,6 +86,10 @@ contain breaking changes; those are called out explicitly below.
   and `Router.WithReceiveLock`, which the push loop runs under so it doesn't
   race the packet handlers.
 
+- **`crypto.VerifyAdvertPayload`** checks an advert's signature over its raw
+  bytes, and `codec.AdvertPayload.RawAppData` keeps the app data as received,
+  which `VerifyAdvert` now checks when set.
+
 ### Changed
 
 - **Flooded replies use the default region's scope** when the request's scope
@@ -125,6 +129,16 @@ contain breaking changes; those are called out explicitly below.
 - **Version strings report firmware v1.19.0** (`cli.FirmwareVersion`,
   build date 3 Dec 2026). The version code stays 14.
 
+- **`Packet.MarkDoNotRetransmit` no longer overwrites the header.** It sets a
+  flag that `IsMarkedDoNotRetransmit` reports, so a marked packet keeps its
+  type and route for code still handling it. A packet with firmware's `0xFF`
+  header still counts as marked.
+- **`RouterCounters.RecvFlood` and `RecvDirect` count every reception**,
+  duplicates included, as firmware's `n_recv_flood` and `n_recv_direct` do.
+- **A repeater starts with an empty region map**, as firmware's does, so the
+  `region` CLI works without app setup and a flood scoped to an unknown region
+  isn't relayed. An app with saved regions replaces it with `SetRegionMap`.
+
 ### Deprecated
 
 - **`router.Config.DefaultReplyScope`.** It stood in for firmware's
@@ -140,6 +154,24 @@ contain breaking changes; those are called out explicitly below.
   passed the range checks and switched off the airtime budget.
 - The repeater's `set txdelay nan` and `set direct.txdelay nan` are refused.
   NaN passed the range check, and the next relay panicked.
+- **Overheard direct packets are no longer dropped later.** The router
+  deduplicated every packet before checking whether it was the next hop, and
+  the dedup hash ignores the path. A node that heard the first hop of a direct
+  route then dropped the relay meant for it as a duplicate. As in firmware, a
+  direct packet with a path is now only recorded once this node relays it.
+- **Packets for this node aren't re-flooded.** Once a node decrypts a flooded
+  message, request, response, path or anonymous request, the flood stops there.
+- **Advert signatures are checked over the bytes as received**, at most 32 of
+  them, as firmware does. Re-encoding the parsed fields failed validly signed
+  adverts with Latin-1 or NUL bytes in the name, and a repeater then refused
+  to relay them. A signed advert whose app data won't parse is relayed too.
+- **The router relays only what firmware relays.** It no longer floods
+  RAW_CUSTOM, CONTROL, TRACE, unknown payload types, or the ACK inside a
+  flooded multipart, and it drops packets shorter than firmware's per-type
+  minimums. Discovery CONTROL is accepted only zero-hop direct.
+- **A relayed flood's path can't overflow.** The router refused to add its hash
+  only at the hop limits, so a path with 2- or 3-byte hashes could pass 64
+  bytes, and a 64th 1-byte hop wrapped the hop count to 0.
 - The companion cuts received message text to fit a 176-byte frame, as
   firmware does. A longer message, such as a full-length remote CLI reply,
   failed to encode, closed the app connection and was lost.

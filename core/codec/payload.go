@@ -14,6 +14,9 @@ const (
 	AdvertTimestampSize = 4
 	AdvertSignatureSize = 64
 	AdvertMinSize       = AdvertPubKeySize + AdvertTimestampSize + AdvertSignatureSize // 100 bytes
+	// MaxAdvertDataSize is the most app data firmware reads, and signs, from an
+	// advert (MAX_ADVERT_DATA_SIZE).
+	MaxAdvertDataSize = 32
 
 	// MaxAdvertAppDataSize caps the total advert app data (firmware
 	// MAX_ADVERT_DATA_SIZE). Firmware truncates app data to this length before
@@ -130,6 +133,9 @@ type AdvertPayload struct {
 	Timestamp uint32
 	Signature [64]byte
 	AppData   *AdvertAppData
+	// RawAppData is the app data as received, which the signature covers.
+	// Nil for a payload built in code; see crypto.VerifyAdvert.
+	RawAppData []byte
 }
 
 // AdvertAppData represents the optional application data in an advertisement.
@@ -163,6 +169,7 @@ func ParseAdvertPayload(data []byte) (*AdvertPayload, error) {
 
 	// Parse optional appdata if present
 	if len(data) > AdvertMinSize {
+		advert.RawAppData = append([]byte(nil), data[AdvertMinSize:]...)
 		appData, err := ParseAdvertAppData(data[AdvertMinSize:])
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse appdata: %w", err)

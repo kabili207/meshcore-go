@@ -284,6 +284,18 @@ func TestHandleTxtMsg(t *testing.T) {
 	if len(msg.Reply.SharedSecret) == 0 {
 		t.Error("expected ReplyContext to have SharedSecret")
 	}
+	// It was for us, so the router must not relay the flood any further.
+	if !pkt.IsMarkedDoNotRetransmit() || pkt.PayloadType() != codec.PayloadTypeTxtMsg {
+		t.Error("expected the packet marked do-not-retransmit with its header intact")
+	}
+
+	// A message for another node that shares our hash byte stays relayable.
+	other := codec.NewPacket(codec.PayloadTypeTxtMsg, codec.RouteTypeFlood,
+		codec.BuildAddressedPayload(node.id.Hash(), peerID.Hash(), mac^1, ciphertext))
+	node.processPacket(other, transport.PacketSourceMQTT)
+	if other.IsMarkedDoNotRetransmit() {
+		t.Error("a packet we couldn't decrypt was marked do-not-retransmit")
+	}
 }
 
 // TestHandleTxtMsg_SignedAutoACK verifies that a signed message (as a room server
@@ -409,6 +421,9 @@ func TestHandleAnonReq(t *testing.T) {
 	}
 	if len(anon.Reply.SharedSecret) == 0 {
 		t.Error("expected ReplyContext to have SharedSecret")
+	}
+	if !pkt.IsMarkedDoNotRetransmit() {
+		t.Error("expected the anon request marked do-not-retransmit")
 	}
 }
 

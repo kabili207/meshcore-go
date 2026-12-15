@@ -615,6 +615,14 @@ func (r *Router) handlePacket(pkt *codec.Packet, src transport.PacketSource, ack
 	}
 
 	r.counters.PacketsRecv.Add(1)
+	if !inner {
+		// Firmware counts every reception here, duplicates included.
+		if pkt.IsFlood() {
+			r.counters.RecvFlood.Add(1)
+		} else {
+			r.counters.RecvDirect.Add(1)
+		}
+	}
 
 	// Monitor hook: fires for every valid reception BEFORE dedup, regardless of
 	// routing decisions. Observers must see every physical reception, including
@@ -633,49 +641,82 @@ func (r *Router) handlePacket(pkt *codec.Packet, src transport.PacketSource, ack
 		return
 	}
 
-	// Gate 3: deduplication. HasSeen checks and records in one step; firmware
-	// splits this into wasSeen/markSeen, but the whole receive path here runs
-	// under recvMu, so the combined call is equivalent and avoids a second
-	// lock acquisition. Dedup gates forwarding and application processing
-	// only, NOT observer capture (which happened above).
-	if r.dedup.HasSeen(pkt) {
-		if pkt.IsFlood() {
-			r.counters.FloodDups.Add(1)
-		} else {
-			r.counters.DirectDups.Add(1)
+	// Gate 3: TRACE, which firmware handles only when direct. Its Path[] holds
+	// SNR values, and its dedup hash includes PathLen, so each hop is distinct.
+	if pkt.PayloadType() == codec.PayloadTypeTrace {
+		if pkt.IsDirect() && !r.seen(pkt) {
+			r.handleTrace(pkt, src)
 		}
 		return
 	}
 
-	// Gate 3.5: TRACE handling (after dedup, before direct routing —
-	// TRACE uses Path[] for SNR values, not relay hashes)
-	if pkt.PayloadType() == codec.PayloadTypeTrace {
-		r.handleTrace(pkt, src)
+	// Gate 4: discovery CONTROL (high bit set) is zero-hop direct only and is
+	// never relayed.
+	if isDiscoveryControl(pkt) {
+		if pkt.IsDirect() && pkt.HopCount() == 0 && !r.seen(pkt) {
+			r.dispatchToApp(pkt, src)
+		}
 		return
 	}
 
-	// Gate 4: direct routing with path
+	// Gate 5: direct routing with path. This dedups only once we are the next
+	// hop (see handleDirectForward).
 	if pkt.IsDirect() && pkt.HopCount() > 0 {
-		r.counters.RecvDirect.Add(1)
 		r.handleDirectForward(pkt, src, ackDelay)
 		return
 	}
 
-	// Gate 5: direct with no path (zero-hop or final destination)
-	if pkt.IsDirect() && pkt.HopCount() == 0 {
-		r.counters.RecvDirect.Add(1)
-		r.dispatchToApp(pkt, src)
+	// Gate 6: zero-hop direct and flood packets. Firmware drops malformed
+	// packets and types it doesn't handle before they reach dedup.
+	if !receivable(pkt) || r.seen(pkt) {
 		return
 	}
+	r.dispatchToApp(pkt, src)
+	// A multipart ACK is never relayed as a flood (firmware leaves it unrouted).
+	if pkt.IsFlood() && !inner {
+		// The app may have called MarkDoNotRetransmit while handling it.
+		r.routeFloodForward(pkt, src)
+	}
+}
 
-	// Gate 6: flood routing
+// seen records pkt in the dedup table and reports whether it was already there,
+// counting the duplicate.
+func (r *Router) seen(pkt *codec.Packet) bool {
+	if !r.dedup.HasSeen(pkt) {
+		return false
+	}
 	if pkt.IsFlood() {
-		r.counters.RecvFlood.Add(1)
-		r.handleFlood(pkt, src)
-		return
+		r.counters.FloodDups.Add(1)
+	} else {
+		r.counters.DirectDups.Add(1)
 	}
+	return true
+}
 
-	// Unknown route type — drop silently
+func isDiscoveryControl(pkt *codec.Packet) bool {
+	return pkt.PayloadType() == codec.PayloadTypeControl && len(pkt.Payload) > 0 && pkt.Payload[0]&0x80 != 0
+}
+
+// receivable applies firmware's per-type checks for zero-hop direct and flood
+// packets (Mesh::onRecvPacket): minimum lengths, RAW_CUSTOM only when direct,
+// and nothing for CONTROL or unknown types.
+func receivable(pkt *codec.Packet) bool {
+	n := len(pkt.Payload)
+	switch pkt.PayloadType() {
+	case codec.PayloadTypeAck:
+		return n >= codec.AckSize
+	case codec.PayloadTypePath, codec.PayloadTypeReq, codec.PayloadTypeResponse, codec.PayloadTypeTxtMsg:
+		return n > 4 // dest, src, 2-byte MAC
+	case codec.PayloadTypeAnonReq:
+		return n > 35 // dest, 32-byte key, 2-byte MAC
+	case codec.PayloadTypeGrpTxt, codec.PayloadTypeGrpData:
+		return n > 3 // channel hash, 2-byte MAC
+	case codec.PayloadTypeAdvert:
+		return n >= codec.AdvertMinSize
+	case codec.PayloadTypeRawCustom:
+		return pkt.IsDirect()
+	}
+	return false
 }
 
 // handleMultipart processes a MULTIPART packet. Firmware uses MULTIPART only for
@@ -721,9 +762,8 @@ func (r *Router) handleDirectForward(pkt *codec.Packet, src transport.PacketSour
 	// Early ACK receive: resolve any direct ACK we hear, even if we are not the
 	// next hop and even if forwarding is disabled. Firmware calls onAckRecv before
 	// the next-hop / allowPacketForward checks, so a node that merely overhears an
-	// ACK routed through a neighbor can resolve its own pending ACK early. Dedup
-	// (run before this) ensures each unique ACK is resolved only once.
-	if pkt.PayloadType() == codec.PayloadTypeAck {
+	// ACK routed through a neighbor can resolve its own pending ACK early.
+	if pkt.PayloadType() == codec.PayloadTypeAck && len(pkt.Payload) >= codec.AckSize && !r.dedup.WasSeen(pkt) {
 		r.dispatchToApp(pkt, src)
 	}
 
@@ -742,6 +782,11 @@ func (r *Router) handleDirectForward(pkt *codec.Packet, src transport.PacketSour
 	set := r.settings()
 	if !set.ForwardPackets {
 		// We match, but forwarding is disabled — drop
+		return
+	}
+	// Only now does firmware dedup: the hash ignores the path, so marking a
+	// copy we merely overheard would drop the relay when it reaches us.
+	if r.seen(pkt) {
 		return
 	}
 
@@ -834,16 +879,6 @@ func (r *Router) RetransmitDelay(pkt *codec.Packet) time.Duration {
 	return r.retransmitDelay(pkt, set.Radio, set.TxDelayFactor)
 }
 
-// handleFlood processes a flood-routed packet.
-func (r *Router) handleFlood(pkt *codec.Packet, src transport.PacketSource) {
-	// Dispatch to app first — the app may decrypt the packet and call
-	// MarkDoNotRetransmit() to suppress forwarding.
-	r.dispatchToApp(pkt, src)
-
-	// Forwarding decision
-	r.routeFloodForward(pkt, src)
-}
-
 // routeFloodForward decides whether to re-broadcast a flood packet.
 // This corresponds to the firmware's Mesh::routeRecvPacket().
 func (r *Router) routeFloodForward(pkt *codec.Packet, src transport.PacketSource) {
@@ -857,6 +892,10 @@ func (r *Router) routeFloodForward(pkt *codec.Packet, src transport.PacketSource
 
 	info := pkt.PathInfo()
 	if int(info.HopCount)+1 > set.MaxFloodHops {
+		return
+	}
+	// Our hash must still fit in the path, and the count in its 6 bits.
+	if (int(info.HopCount)+1)*int(info.HashSize) > codec.MaxPathSize || int(info.HopCount)+1 > codec.MaxHopCount {
 		return
 	}
 	// Tiered flood caps (firmware flood.max.unscoped / flood.max.advert).

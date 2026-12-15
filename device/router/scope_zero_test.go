@@ -87,7 +87,7 @@ func TestHandlePacket_CodeZeroSkipsValidator(t *testing.T) {
 
 	share := &codec.Packet{
 		Header:  (codec.PayloadTypeAdvert << codec.PHTypeShift) | codec.RouteTypeTransportDirect,
-		Payload: []byte{0x01, 0x02, 0x03},
+		Payload: padPayload(codec.PayloadTypeAdvert, nil),
 	}
 	r.HandlePacket(share, transport.PacketSourceSerial)
 	if !dispatched {

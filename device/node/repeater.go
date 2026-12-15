@@ -180,6 +180,9 @@ func NewRepeater(cfg RepeaterConfig) (*RepeaterNode, error) {
 	base.Router.SetDirectTxDelayFactor(0.3)
 	base.Router.SetAirtimeFactor(1) // firmware's af default, a 50% duty cycle
 	base.Router.SetRadio(cfg.Radio)
+	// Firmware's repeater always has a region map, so a scoped flood matching no
+	// region isn't relayed. An app with saved regions replaces it (SetRegionMap).
+	base.Router.SetRegionMap(router.NewRegionMap(nil))
 
 	// Build advert scheduler. Keep the AppData pointer so CLI "set name/lat/lon"
 	// takes effect on subsequent adverts.

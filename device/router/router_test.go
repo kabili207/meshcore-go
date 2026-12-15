@@ -72,8 +72,22 @@ func selfID(hash byte) core.MeshCoreID {
 func makeFloodPacket(payloadType uint8, payload []byte) *codec.Packet {
 	return &codec.Packet{
 		Header:  (payloadType << codec.PHTypeShift) | codec.RouteTypeFlood,
-		Payload: payload,
+		Payload: padPayload(payloadType, payload),
 	}
+}
+
+// padPayload zero-fills payload up to the shortest length firmware accepts for
+// its type, so tests can name packets by a few leading bytes.
+func padPayload(payloadType uint8, payload []byte) []byte {
+	minLen := map[uint8]int{
+		codec.PayloadTypeTxtMsg: 5, codec.PayloadTypeReq: 5, codec.PayloadTypeResponse: 5, codec.PayloadTypePath: 5,
+		codec.PayloadTypeAnonReq: 36, codec.PayloadTypeGrpTxt: 4, codec.PayloadTypeGrpData: 4,
+		codec.PayloadTypeAdvert: codec.AdvertMinSize,
+	}[payloadType]
+	if len(payload) >= minLen {
+		return payload
+	}
+	return append(append([]byte{}, payload...), make([]byte, minLen-len(payload))...)
 }
 
 func makeDirectPacket(payloadType uint8, path []byte, payload []byte) *codec.Packet {
@@ -81,7 +95,7 @@ func makeDirectPacket(payloadType uint8, path []byte, payload []byte) *codec.Pac
 		Header:  (payloadType << codec.PHTypeShift) | codec.RouteTypeDirect,
 		PathLen: uint8(len(path)),
 		Path:    append([]byte{}, path...),
-		Payload: payload,
+		Payload: padPayload(payloadType, payload),
 	}
 }
 
@@ -399,15 +413,21 @@ func TestHandlePacket_FloodDoNotRetransmit(t *testing.T) {
 
 	r.HandlePacket(pkt, transport.PacketSourceSerial)
 
-	// DoNotRetransmit packets have header=0xFF which makes PayloadType/RouteType
-	// return garbage. The dedup check still works but the route type gates will
-	// not match flood or direct. The packet should be dropped without dispatch.
-	if appCalled {
-		t.Error("app handler should not be called for DoNotRetransmit packets " +
-			"(they don't match any route type gate)")
+	// The mark keeps the header, so the packet is still delivered, just not relayed.
+	if !appCalled {
+		t.Error("app handler should still see a DoNotRetransmit packet")
 	}
 	if mt.sentCount() != 0 {
 		t.Errorf("should not forward DoNotRetransmit packet, got %d sends", mt.sentCount())
+	}
+
+	// Firmware's 0xFF header marker fails the version gate.
+	appCalled = false
+	raw := makeFloodPacket(codec.PayloadTypeTxtMsg, []byte{0x09})
+	raw.Header = codec.HeaderDoNotRetransmit
+	r.HandlePacket(raw, transport.PacketSourceSerial)
+	if appCalled || mt.sentCount() != 0 {
+		t.Error("a 0xFF header should be dropped")
 	}
 }
 

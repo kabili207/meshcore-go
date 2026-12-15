@@ -8,6 +8,7 @@ import (
 	"github.com/kabili207/meshcore-go/core"
 	"github.com/kabili207/meshcore-go/core/codec"
 	"github.com/kabili207/meshcore-go/core/crypto"
+	"github.com/kabili207/meshcore-go/device/router"
 	"github.com/kabili207/meshcore-go/transport"
 )
 
@@ -142,5 +143,26 @@ func TestRepeaterLogin_Replay(t *testing.T) {
 	n.base.processPacket(buildRepeaterLogin(t, n, client, 100, "adminpw"), transport.PacketSourceMQTT)
 	if c.LastTimestamp != 100 {
 		t.Errorf("LastTimestamp = %d, want 100 (replay ignored)", c.LastTimestamp)
+	}
+}
+
+// Firmware's repeater always has a region map, so it doesn't relay a scoped
+// flood whose code matches none of its regions.
+func TestRepeater_DefaultRegionMapDropsForeignScope(t *testing.T) {
+	n, ct := newTestRepeater(t, "adminpw", "guestpw")
+	if n.ExecuteCLI("region") == "Err - regions not enabled" {
+		t.Fatal("repeater has no region map")
+	}
+
+	unscoped := codec.NewPacket(codec.PayloadTypeGrpTxt, codec.RouteTypeFlood, []byte{0x01, 0x02, 0x03, 0x04, 0x05})
+	scoped := codec.NewPacket(codec.PayloadTypeGrpTxt, codec.RouteTypeTransportFlood, []byte{0x06, 0x07, 0x08, 0x09, 0x0A})
+	scoped.TransportCodes[0] = router.TransportKeyFromRegion("#elsewhere").CalcTransportCode(scoped)
+
+	n.base.Router.SetTxDelayFactor(0) // relay at once, so the test needn't wait
+	n.base.Router.HandlePacket(unscoped, transport.PacketSourceSerial)
+	n.base.Router.HandlePacket(scoped, transport.PacketSourceSerial)
+	sent := ct.snapshot()
+	if len(sent) != 1 || sent[0].RouteType() != codec.RouteTypeFlood {
+		t.Errorf("relayed %d packets, want only the unscoped flood", len(sent))
 	}
 }

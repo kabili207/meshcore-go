@@ -11,7 +11,7 @@ import (
 func scopedPacket(payload []byte, code uint16) *codec.Packet {
 	pkt := &codec.Packet{
 		Header:  (codec.PayloadTypeTxtMsg << codec.PHTypeShift) | codec.RouteTypeTransportFlood,
-		Payload: payload,
+		Payload: padPayload(codec.PayloadTypeTxtMsg, payload),
 	}
 	pkt.TransportCodes[0] = code
 	return pkt

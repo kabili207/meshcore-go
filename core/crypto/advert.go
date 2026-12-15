@@ -25,15 +25,39 @@ func SignAdvert(privateKey ed25519.PrivateKey, pubKey [32]byte, timestamp uint32
 	return sig, nil
 }
 
-// VerifyAdvert verifies the Ed25519 signature of a parsed ADVERT payload.
-// The signed message is reconstructed from the payload fields.
+// VerifyAdvert verifies the Ed25519 signature of a parsed ADVERT payload. It
+// checks RawAppData when set, and otherwise app data rebuilt from AppData, which
+// only matches adverts encoded the way this package encodes them.
 func VerifyAdvert(advert *codec.AdvertPayload) bool {
-	// Reconstruct the appdata bytes from the parsed payload
-	appDataBytes := codec.BuildAdvertAppData(advert.AppData)
+	appDataBytes := advert.RawAppData
+	if appDataBytes == nil {
+		appDataBytes = codec.BuildAdvertAppData(advert.AppData)
+	}
+	return verifyAdvert(advert.PubKey, advert.Timestamp, advert.Signature, appDataBytes)
+}
 
-	msg := buildAdvertSignedMessage(advert.PubKey, advert.Timestamp, appDataBytes)
+// VerifyAdvertPayload verifies the signature of a raw ADVERT payload without
+// parsing its app data, so a validly signed advert that fails to parse still
+// verifies, as in firmware.
+func VerifyAdvertPayload(payload []byte) bool {
+	if len(payload) < codec.AdvertMinSize {
+		return false
+	}
+	var pubKey [32]byte
+	var sig [64]byte
+	copy(pubKey[:], payload[0:32])
+	copy(sig[:], payload[36:100])
+	return verifyAdvert(pubKey, binary.LittleEndian.Uint32(payload[32:36]), sig, payload[codec.AdvertMinSize:])
+}
 
-	return ed25519.Verify(advert.PubKey[:], msg, advert.Signature[:])
+// verifyAdvert checks the signature over at most MaxAdvertDataSize bytes of app
+// data, the most firmware signs or reads.
+func verifyAdvert(pubKey [32]byte, timestamp uint32, sig [64]byte, appData []byte) bool {
+	if len(appData) > codec.MaxAdvertDataSize {
+		appData = appData[:codec.MaxAdvertDataSize]
+	}
+	msg := buildAdvertSignedMessage(pubKey, timestamp, appData)
+	return ed25519.Verify(pubKey[:], msg, sig[:])
 }
 
 // buildAdvertSignedMessage constructs the message bytes that are signed in an ADVERT.

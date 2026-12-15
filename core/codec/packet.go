@@ -68,6 +68,8 @@ type Packet struct {
 	Path           []byte    // Actual path bytes: HopCount * HashSize bytes
 	Payload        []byte    // Up to 184 bytes
 	SNR            int8      // Signal-to-noise ratio (raw value, multiply by 0.25 for dB)
+
+	doNotRetransmit bool
 }
 
 // RouteType returns the routing type from the header (2-bit field).
@@ -103,14 +105,16 @@ func (p *Packet) HasTransportCodes() bool {
 	return rt == RouteTypeTransportFlood || rt == RouteTypeTransportDirect
 }
 
-// MarkDoNotRetransmit marks the packet to not be forwarded by relays.
+// MarkDoNotRetransmit marks the packet to not be forwarded by relays. Firmware
+// overwrites the header with 0xFF; this keeps the header, so code still handling
+// the packet afterward sees its real type and route.
 func (p *Packet) MarkDoNotRetransmit() {
-	p.Header = HeaderDoNotRetransmit
+	p.doNotRetransmit = true
 }
 
 // IsMarkedDoNotRetransmit returns true if the packet is marked to not be retransmitted.
 func (p *Packet) IsMarkedDoNotRetransmit() bool {
-	return p.Header == HeaderDoNotRetransmit
+	return p.doNotRetransmit || p.Header == HeaderDoNotRetransmit
 }
 
 // PathInfo returns the decoded path hash mode and hop count from the wire byte.

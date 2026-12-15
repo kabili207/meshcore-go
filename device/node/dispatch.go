@@ -56,6 +56,15 @@ func (b *BaseNode) baseEvent(pkt *codec.Packet, src transport.PacketSource, from
 // handleAdvert processes an ADVERT packet: verify signature, update contacts,
 // then emit AdvertReceived.
 func (b *BaseNode) handleAdvert(pkt *codec.Packet, src transport.PacketSource) {
+	// Verify the signature before doing anything else, including forwarding.
+	// Firmware checks it over the raw bytes ahead of routeRecvPacket, so a forged
+	// advert is never re-flooded and a signed one is, even if it won't parse.
+	if !crypto.VerifyAdvertPayload(pkt.Payload) {
+		pkt.MarkDoNotRetransmit()
+		b.log.Debug("advert signature invalid, dropping")
+		return
+	}
+
 	advert, err := codec.ParseAdvertPayload(pkt.Payload)
 	if err != nil {
 		b.log.Debug("failed to parse advert", "error", err)
@@ -65,16 +74,6 @@ func (b *BaseNode) handleAdvert(pkt *codec.Packet, src transport.PacketSource) {
 	var advertID core.MeshCoreID
 	copy(advertID[:], advert.PubKey[:])
 
-	// Verify the signature before doing anything else, including forwarding.
-	// Firmware checks the advert signature ahead of routeRecvPacket so a forged
-	// advert is never re-flooded. MarkDoNotRetransmit suppresses the router's
-	// flood forward for this packet. (ProcessAdvert re-verifies below; that only
-	// runs for already-valid adverts, so the extra check is negligible.)
-	if !crypto.VerifyAdvert(advert) {
-		pkt.MarkDoNotRetransmit()
-		b.log.Debug("advert signature invalid, dropping", "peer", advertID.String())
-		return
-	}
 	// Anyone can forge a valid signature for the all-zero key. ProcessAdvert
 	// rejects it too, but nodes without auto-update never call that.
 	if advertID.IsZero() {
@@ -230,6 +229,7 @@ func (b *BaseNode) handleAnonReq(pkt *codec.Packet, src transport.PacketSource) 
 		b.log.Debug("failed to decrypt anon req", "error", err)
 		return
 	}
+	pkt.MarkDoNotRetransmit()
 
 	// Compute shared secret for reply encryption
 	secret, err := crypto.ComputeSharedSecret(b.privateKey, anonPayload.PubKey[:])
@@ -536,6 +536,7 @@ func (b *BaseNode) decryptAddressed(pkt *codec.Packet) (*contact.ContactInfo, []
 			continue
 		}
 
+		pkt.MarkDoNotRetransmit() // it was for us, so the flood stops here
 		return ct, secret, plaintext
 	}
 

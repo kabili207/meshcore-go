@@ -1,7 +1,9 @@
 package crypto
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"encoding/binary"
 	"testing"
 
 	"github.com/kabili207/meshcore-go/core/codec"
@@ -229,5 +231,52 @@ func TestSignAdvertMatchesStdLib(t *testing.T) {
 	msg := buildAdvertSignedMessage(pubKey, timestamp, nil)
 	if !ed25519.Verify(kp.PublicKey, msg, sig[:]) {
 		t.Error("signature does not verify with stdlib ed25519.Verify")
+	}
+}
+
+// Firmware signs and checks the app data bytes as sent, at most 32 of them.
+// Rebuilding them from parsed fields fails for names this package would encode
+// differently, and for app data that doesn't parse at all.
+func TestVerifyAdvert_RawAppData(t *testing.T) {
+	kp, _ := GenerateKeyPair()
+	var pubKey [32]byte
+	copy(pubKey[:], kp.PublicKey)
+	ts := uint32(1704067200)
+	named := byte(codec.NodeTypeChat) | codec.FlagHasName
+
+	for name, tc := range map[string]struct {
+		appData []byte
+		signed  int // how many app data bytes the sender signed
+		parses  bool
+	}{
+		"latin-1 name":       {append([]byte{named}, "Caf\xe9"...), 5, true},
+		"name with a NUL":    {append([]byte{named}, "ab\x00cd"...), 6, true},
+		"over 32 bytes":      {append([]byte{named}, bytes.Repeat([]byte("n"), 39)...), 32, true},
+		"location cut short": {[]byte{byte(codec.NodeTypeChat) | codec.FlagHasLocation, 1, 2, 3}, 4, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sig, err := SignAdvert(kp.PrivateKey, pubKey, ts, tc.appData[:tc.signed])
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := binary.LittleEndian.AppendUint32(append([]byte{}, pubKey[:]...), ts)
+			payload = append(append(payload, sig[:]...), tc.appData...)
+
+			if !VerifyAdvertPayload(payload) {
+				t.Error("VerifyAdvertPayload = false, want true")
+			}
+			parsed, err := codec.ParseAdvertPayload(payload)
+			if (err == nil) != tc.parses {
+				t.Fatalf("parse error = %v, want parses = %v", err, tc.parses)
+			}
+			if tc.parses && !VerifyAdvert(parsed) {
+				t.Error("VerifyAdvert = false, want true")
+			}
+
+			payload[len(payload)-1] ^= 0x01
+			if tc.signed == len(tc.appData) && VerifyAdvertPayload(payload) {
+				t.Error("tampered app data still verifies")
+			}
+		})
 	}
 }
