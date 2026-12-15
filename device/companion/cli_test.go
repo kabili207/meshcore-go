@@ -55,7 +55,7 @@ func TestRunCLICommand(t *testing.T) {
 		{"set tz.offset -3.25", "OK"},
 		{"get tz.offset", "> -3.25"},
 		{"reboot", "Unknown command"},
-		{"set tx 20", "Unknown command"},
+		{"set cad on", "Unknown command"},
 		{"07|bogus", "07|Unknown command"},
 	} {
 		if got := runCLI(t, s, tc.cmd); got != tc.want {
@@ -193,5 +193,58 @@ func TestRunCLICommand_NegativeTx(t *testing.T) {
 	s.txPower = uint8(0xFB) // -5 dBm, as CMD_SET_RADIO_TX_POWER stores it
 	if got := runCLI(t, s, "get tx"); got != "> -5" {
 		t.Errorf("get tx = %q, want > -5 (firmware v1.19 prints it signed)", got)
+	}
+}
+
+// The CommonRadioPrefs keys a companion keeps in its settings, with
+// firmware's replies.
+func TestRunCLICommandRadioKeys(t *testing.T) {
+	s, _ := newTestServer()
+	s.id.MaxTxPower = 22
+	var applied []Settings
+	s.applySettings = func(v Settings) { applied = append(applied, v) }
+
+	for _, tc := range []struct{ cmd, want string }{
+		{"set radio 869.618,62.5,8,5", "OK"},
+		{"get radio", "> 869.6179809,62.5,8,5"},
+		{"set radio 100,62.5,8,5", "Error, invalid radio params"},
+		{"set af 1", "OK"},
+		{"get af", "> 1.0"},
+		{"get dutycycle", "> 50.0%"},
+		{"set af 10", "ERROR: af must be 0-9"},
+		{"set dutycycle 25", "OK - 25.0%"},
+		{"get af", "> 3.0"},
+		{"set tx -5", "OK"},
+		{"get tx", "> -5"},
+		{"set tx 30", "Error, must be -9 to 22"},
+		{"set rxdelay 2.5", "OK"},
+		{"get rxdelay", "> 2.5"},
+		{"set rxdelay 21", "Error, must be 0-20"},
+		{"set path.hash.mode 2", "OK"},
+		{"get path.hash.mode", "> 2"},
+		{"set path.hash.mode 3", "Error, must be 0,1, or 2"},
+		{"set multi.acks 1", "OK"},
+		{"get multi.acks", "> 1"},
+		{"get bogus", "Unknown command"},
+	} {
+		if got := runCLI(t, s, tc.cmd); got != tc.want {
+			t.Errorf("%q = %q, want %q", tc.cmd, got, tc.want)
+		}
+	}
+	st := s.settingsLocked()
+	if st.RadioFreqKHz != 869618 || st.RadioBwHz != 62500 || st.AirtimeFactor != 3000 ||
+		int8(st.TxPower) != -5 || st.RxDelay != 2500 || st.PathHashMode != 2 || st.MultiAcks != 1 {
+		t.Errorf("settings = %+v", st)
+	}
+	if len(applied) == 0 || applied[len(applied)-1].MultiAcks != 1 {
+		t.Error("CLI changes were not handed to the node")
+	}
+}
+
+// Firmware reads a CLI command as a C string.
+func TestRunCLICommandStopsAtNUL(t *testing.T) {
+	s, _ := newTestServer()
+	if got := runCLI(t, s, "get name\x00junk"); got != "> meshy" {
+		t.Errorf("got %q", got)
 	}
 }

@@ -193,6 +193,12 @@ contain breaking changes; those are called out explicitly below.
   through `OnSetClock` to one second past the command's timestamp, as in
   firmware. The repeater gains `clear stats`. On the room server, `room.post`
   stores a post from the room itself.
+- **Companion radio keys in the CLI.** As firmware's companion does, the
+  companion's CLI takes `set radio`, `af`, `dutycycle`, `tx`, `rxdelay`,
+  `path.hash.mode` and `multi.acks`. They change the same settings as the
+  serial commands, with firmware's replies. Keys for hardware the companion
+  doesn't model, such as `cad` and `radio.rxgain`, stay unknown. A command
+  also ends at an embedded NUL byte, as in firmware.
 - `router.Router.SetRegionGatesForward`, which `RoomNode` turns off: as in
   firmware's room server, a room keeps its region map for scopes but forwards
   floods whatever the map says.
