@@ -75,5 +75,7 @@ Found while working here, but the fixes belong to other projects:
   and `neighbors` (`pkg/hooks/meshcore_observer.go`), so tools can't subscribe
   to `raw`.
 - **CoreScope** reads a `packets_recv` status stat that no uploader sends. The
-  observer firmware sends `packets_received`. Not rechecked on 2026-12-15:
-  CoreScope isn't checked out locally.
+  observer firmware, and our publisher, send `packets_received`. The name came
+  from CoreScope's own RF health spec, not from any uploader. Without it the
+  column stays NULL and `recv_error_rate` is never computed. Its ingestor
+  (`cmd/ingestor/main.go`) should also accept `packets_received`.
