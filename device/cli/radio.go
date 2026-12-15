@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -56,22 +55,24 @@ func AirtimeKeys(get func() float64, set func(float64)) (af, dutyCycle ConfigKey
 			f, err := strconv.ParseFloat(v, 64)
 			// NaN passes every range check, so firmware v1.19 refuses it explicitly.
 			if err != nil || math.IsNaN(f) || f < 0 || f > 9 {
-				return errors.New("af must be 0-9")
+				return ReplyError("ERROR: af must be 0-9")
 			}
 			set(f)
 			return nil
 		},
 	}
+	percent := func() string {
+		dc := float32(100 / (get() + 1))
+		whole := int(dc)
+		return fmt.Sprintf("%d.%d%%", whole, int((dc-float32(whole))*10+0.5))
+	}
 	dutyCycle = ConfigKey{
-		Get: func() string {
-			dc := float32(100 / (get() + 1))
-			whole := int(dc)
-			return fmt.Sprintf("%d.%d%%", whole, int((dc-float32(whole))*10+0.5))
-		},
+		Get:   percent,
+		Reply: func() string { return "OK - " + percent() },
 		Set: func(v string) error {
 			dc, err := strconv.ParseFloat(strings.TrimSuffix(v, "%"), 64)
 			if err != nil || math.IsNaN(dc) || dc < 1 || dc > 100 {
-				return errors.New("dutycycle must be 1-100")
+				return ReplyError("ERROR: dutycycle must be 1-100")
 			}
 			set(100/dc - 1)
 			return nil

@@ -27,7 +27,7 @@ const FirmwareBuildDate = "3 Dec 2026"
 
 // ErrBadNameChars rejects a node name containing a character firmware's
 // CommonCLI refuses (see codec.IsValidAdvertName).
-var ErrBadNameChars = errors.New("bad chars")
+var ErrBadNameChars error = ReplyError("Error, bad chars")
 
 // ReplyDelay is how long a CLI reply waits before it is sent, matching
 // firmware's CLI_REPLY_DELAY_MILLIS. It gives the requester's radio time to
@@ -84,17 +84,53 @@ type ConfigKey struct {
 	// AllowEmpty lets "set <key>" with no value call Set with "", for keys
 	// that clear that way, like firmware's ro.password.
 	AllowEmpty bool
+
+	// Verbatim passes a CLI set the rest of the line as typed. Otherwise the
+	// value is trimmed of spaces, as firmware's number parsing skips them.
+	Verbatim bool
+
+	// Reply, if set, gives the reply to a successful CLI set instead of "OK".
+	Reply func() string
+
+	// Raw makes Get's value the whole CLI reply, without the "> " prefix.
+	Raw bool
+
+	// SerialOnly hides the key from remote CLI, as firmware does for keys it
+	// only reads over the serial console.
+	SerialOnly bool
 }
+
+// ReplyError is an error whose text is the whole CLI reply. Firmware's error
+// replies vary ("Error, max 64", "ERROR: af must be 0-9"), so a key returns
+// one of these when its reply isn't "Error: " plus the message.
+type ReplyError string
+
+func (e ReplyError) Error() string { return string(e) }
 
 // CommandFunc handles a command, receiving its whitespace-split arguments (the
 // command word removed) and returning the reply text.
 type CommandFunc func(args []string) string
 
+// Call is a command invocation, for handlers registered with Handle.
+type Call struct {
+	// Args are the words after the command word.
+	Args []string
+	// Rest is the line after the command word and its separating space, as typed.
+	Rest string
+	// SenderTimestamp is the remote command's timestamp, or 0 from the local
+	// console, as in firmware.
+	SenderTimestamp uint32
+}
+
+// Remote reports whether the command came over the mesh rather than the
+// local console.
+func (c Call) Remote() bool { return c.SenderTimestamp != 0 }
+
 // Dispatcher parses CLI command lines and routes them to registered config keys
 // (via the built-in get/set commands) and commands.
 type Dispatcher struct {
 	keys     map[string]ConfigKey
-	commands map[string]CommandFunc
+	commands map[string]func(Call) string
 	fallback func(cmd string) string
 	afterSet func(key, value string)
 }
@@ -103,7 +139,7 @@ type Dispatcher struct {
 func New() *Dispatcher {
 	return &Dispatcher{
 		keys:     make(map[string]ConfigKey),
-		commands: make(map[string]CommandFunc),
+		commands: make(map[string]func(Call) string),
 	}
 }
 
@@ -115,6 +151,13 @@ func (d *Dispatcher) Key(name string, k ConfigKey) *Dispatcher {
 
 // Command registers a command handler. Returns the dispatcher for chaining.
 func (d *Dispatcher) Command(name string, fn CommandFunc) *Dispatcher {
+	d.commands[name] = func(c Call) string { return fn(c.Args) }
+	return d
+}
+
+// Handle registers a command handler that sees the whole Call. Returns the
+// dispatcher for chaining.
+func (d *Dispatcher) Handle(name string, fn func(Call) string) *Dispatcher {
 	d.commands[name] = fn
 	return d
 }
@@ -144,42 +187,57 @@ func (d *Dispatcher) HasCommand(name string) bool {
 	return ok
 }
 
-// Execute parses and runs a command line, returning the reply text.
+// Execute runs a command line from the local console and returns the reply
+// text. It is ExecuteFrom with a sender timestamp of 0.
 func (d *Dispatcher) Execute(cmd string) string {
+	return d.ExecuteFrom(0, cmd)
+}
+
+// ExecuteFrom runs a command line received with the given sender timestamp
+// (0 for the local console) and returns the reply text.
+func (d *Dispatcher) ExecuteFrom(senderTimestamp uint32, cmd string) string {
 	cmd = strings.TrimLeft(cmd, " ")
-	parts := strings.Fields(cmd)
-	if len(parts) == 0 {
+	word, rest, _ := strings.Cut(cmd, " ")
+	if word == "" {
 		return ""
 	}
+	remote := senderTimestamp != 0
 
-	switch parts[0] {
+	switch word {
 	case "get":
-		if len(parts) < 2 {
-			return "??: (missing key)"
+		key, _, _ := strings.Cut(rest, " ")
+		k, ok := d.keys[key]
+		if !ok || k.Get == nil || (remote && k.SerialOnly) {
+			return "??: " + rest
 		}
-		if v, ok := d.Get(parts[1]); ok {
-			return v
+		if k.Raw {
+			return k.Get()
 		}
-		return "??: " + parts[1]
+		return "> " + k.Get()
 	case "set":
-		if len(parts) < 2 {
-			return "Error: missing value"
+		key, value, hasValue := strings.Cut(rest, " ")
+		k, ok := d.keys[key]
+		if !ok || k.Set == nil || (remote && k.SerialOnly) || (!hasValue && !k.AllowEmpty) {
+			return "unknown config: " + rest
 		}
-		key := parts[1]
-		if len(parts) < 3 && !d.keys[key].AllowEmpty {
-			return "Error: missing value"
+		if !k.Verbatim {
+			value = strings.TrimSpace(value)
 		}
-		if err := d.Set(key, strings.Join(parts[2:], " ")); err != nil {
-			if errors.Is(err, ErrUnknownKey) {
-				return "??: " + key
+		if err := d.Set(key, value); err != nil {
+			var r ReplyError
+			if errors.As(err, &r) {
+				return string(r)
 			}
 			return "Error: " + err.Error()
+		}
+		if k.Reply != nil {
+			return k.Reply()
 		}
 		return "OK"
 	}
 
-	if fn, ok := d.commands[parts[0]]; ok {
-		return fn(parts[1:])
+	if fn, ok := d.commands[word]; ok {
+		return fn(Call{Args: strings.Fields(rest), Rest: rest, SenderTimestamp: senderTimestamp})
 	}
 	if d.fallback != nil {
 		return d.fallback(cmd)
@@ -191,6 +249,9 @@ func (d *Dispatcher) Execute(cmd string) string {
 // argument and forwards it to cb. A transport-attached node normally has a
 // better clock than a remote client, so cb is opt-in; when nil, the command
 // reports "unsupported".
+//
+// Deprecated: Use SetTime, which refuses to move the clock backward and
+// replies as firmware does.
 func SetClock(cb func(epoch uint32) error, args []string) string {
 	if cb == nil {
 		return "unsupported"

@@ -78,8 +78,8 @@ func TestRepeaterCLI_GetRole(t *testing.T) {
 	if !ok {
 		t.Fatal("expected a CLI reply")
 	}
-	if reply != "repeater" {
-		t.Errorf("get role = %q, want repeater", reply)
+	if reply != "> repeater" {
+		t.Errorf("get role = %q, want > repeater", reply)
 	}
 }
 
@@ -95,8 +95,8 @@ func TestRepeaterCLI_CommandTxtType(t *testing.T) {
 	if !ok {
 		t.Fatal("expected a CLI reply to a type 3 command")
 	}
-	if reply != "repeater" {
-		t.Errorf("get role = %q, want repeater", reply)
+	if reply != "> repeater" {
+		t.Errorf("get role = %q, want > repeater", reply)
 	}
 }
 
@@ -228,7 +228,7 @@ func TestRepeaterCLI_SetNameRejectsBadChars(t *testing.T) {
 	n.base.processPacket(buildRepeaterCLI(t, n, client, "set name Hub:2"), transport.PacketSourceMQTT)
 
 	reply, ok := lastCLIReply(t, n, client, ct)
-	if !ok || reply != "Error: bad chars" {
+	if !ok || reply != "Error, bad chars" {
 		t.Errorf("set name Hub:2 = %q (ok=%v), want Error: bad chars", reply, ok)
 	}
 	if n.appData.Name != "Hub" {

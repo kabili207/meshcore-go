@@ -178,6 +178,21 @@ contain breaking changes; those are called out explicitly below.
   precedence over the older ones, so SENT carries those values as in
   firmware. With only the older callbacks set, SENT keeps the fixed 12 s
   flood and 4 s direct timeouts.
+- **CLI dispatcher additions for firmware's command forms.**
+  `Dispatcher.ExecuteFrom` takes the sender timestamp, 0 for the local
+  console. `Dispatcher.Handle` registers a command that gets a `cli.Call`
+  with the rest of the line and that timestamp. New `ConfigKey` fields:
+  - `Verbatim` keeps a value's spaces.
+  - `Reply` replaces the "OK".
+  - `Raw` drops the "> " prefix.
+  - `SerialOnly` hides a key from remote CLI.
+
+  A `cli.ReplyError` becomes the whole reply. Also new: `cli.OwnerInfoKey`,
+  `ClockSync`, `SetTime`, `MaxNameLen` and `MaxOwnerInfoLen`.
+- **`clock sync`, `clear stats` and `room.post`.** `clock sync` sets the clock
+  through `OnSetClock` to one second past the command's timestamp, as in
+  firmware. The repeater gains `clear stats`. On the room server, `room.post`
+  stores a post from the room itself.
 - `router.Router.SetRegionGatesForward`, which `RoomNode` turns off: as in
   firmware's room server, a room keeps its region map for scopes but forwards
   floods whatever the map says.
@@ -332,6 +347,31 @@ contain breaking changes; those are called out explicitly below.
   - With `SendStatusResult` set, a status request's SENT carries the request
     tag rather than the recipient's pubkey prefix, and a trace's SENT carries
     firmware's direct timeout for the path.
+- **The repeater and room server CLI reply as firmware does:**
+  - `get` replies start with "> ", except `get acl` and `bootloader.ver`.
+  - A `set` on an unknown key, or one with no value, replies
+    `unknown config: <rest of line>`.
+  - Error replies use firmware's wording, such as `Error, max 64`,
+    `ERROR: af must be 0-9` and `Error, bad chars`.
+  - Success replies follow firmware too: `OK - repeat is now ON`, `OK - 50.0%`
+    for `dutycycle`, `OK - Advert sent`, `OK - Discover sent` and
+    `(OK - stats reset)`.
+  - A `set` value is the rest of the line. Names, passwords and `owner.info`
+    keep their spaces, and `set guest.password ` with a trailing space
+    clears it.
+  - Names keep at most 31 bytes, `owner.info` 119 and posts 150. A `|` in
+    `owner.info` is stored as a newline.
+  - `public.key` is uppercase hex. `clock` doesn't zero-pad the day and month.
+  - `neighbors` lists `<id>:<secs ago>:<snr x4>` lines, or `-none-`.
+    `neighbor.remove` replies OK even when nothing matched.
+  - `time` refuses to move the clock backward.
+  - `repeat` turns forwarding on for any value but `off`, and
+    `allow.read.only` turns read-only logins off for any value but `on`.
+  - `get acl` and the `stats-*` commands work only from the local console.
+  - The repeater runs CLI sent as plain text by an admin, and ACKs it.
+
+  `set radio` still replies `OK` rather than `OK - reboot to apply`, because
+  the change takes effect immediately.
 - **A PATH reply too long for firmware is not sent.** When the path plus the
   reply exceed firmware's 166-byte `MAX_COMBINED_PATH`, `SendReply` returns an
   error and sends nothing, as firmware's `createPathReturn` does.
@@ -340,6 +380,8 @@ contain breaking changes; those are called out explicitly below.
 
 - **`node.CompanionConfig.KeepAliveInterval`.** The companion sends no
   keep-alives, as in firmware v1.19, so it is ignored.
+- **`cli.SetClock`.** Use `cli.SetTime`, which refuses to move the clock
+  backward and replies as firmware does.
 - **`router.Config.DefaultReplyScope`.** It stood in for firmware's
   `default_scope` before `region default` was ported. Set a default region
   instead. It still applies when no default region is set, and will be

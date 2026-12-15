@@ -109,18 +109,18 @@ func TestRepeaterCLI_PasswordsMustDiffer(t *testing.T) {
 		cmd  string
 		want string
 	}{
-		{"set ro.password adminpw", "Error: must differ from admin and guest passwords"},
-		{"set ro.password guestpw", "Error: must differ from admin and guest passwords"},
-		{"set guest.password ropw", "Error: must differ from admin and ro passwords"},
-		{"set guest.password adminpw", "Error: must differ from admin and ro passwords"},
-		{"password ropw", "Error: must differ from guest and ro passwords"},
-		{"password guestpw", "Error: must differ from guest and ro passwords"},
+		{"set ro.password adminpw", "Error, must differ from admin and guest passwords"},
+		{"set ro.password guestpw", "Error, must differ from admin and guest passwords"},
+		{"set guest.password ropw", "Error, must differ from admin and ro passwords"},
+		{"set guest.password adminpw", "Error, must differ from admin and ro passwords"},
+		{"password ropw", "Error, must differ from guest and ro passwords"},
+		{"password guestpw", "Error, must differ from guest and ro passwords"},
 		{"set ro.password newro", "OK"},
-		{"get ro.password", "newro"},
+		{"get ro.password", "> newro"},
 		{"set ro.password", "OK"},
-		{"get ro.password", ""},
+		{"get ro.password", "> "},
 		{"set guest.password", "OK"}, // clears it, as firmware's "set guest.password " does
-		{"get guest.password", ""},
+		{"get guest.password", "> "},
 	}
 	for _, tt := range tests {
 		if got := n.cli.Execute(tt.cmd); got != tt.want {

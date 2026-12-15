@@ -104,7 +104,7 @@ func TestNewRoom_NameSharedWithAdvert(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := n.Server()
-	if got := srv.ExecuteCLI("get name"); got != "AdvertName" {
+	if got := srv.ExecuteCLI("get name"); got != "> AdvertName" {
 		t.Errorf("get name = %q, want AdvertName", got)
 	}
 	if got := srv.ExecuteCLI("set name Renamed"); got != "OK" {
@@ -136,7 +136,7 @@ func TestNewRoom_RadioDefaults(t *testing.T) {
 	if got := srv.ExecuteCLI("set ro.password guestpw"); got != "OK" {
 		t.Errorf("set ro.password = %q", got)
 	}
-	if got := srv.ExecuteCLI("password guestpw"); got != "Error: must differ from guest and ro passwords" {
+	if got := srv.ExecuteCLI("password guestpw"); got != "Error, must differ from guest and ro passwords" {
 		t.Errorf("password clashing with ro = %q", got)
 	}
 }

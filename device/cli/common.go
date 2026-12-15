@@ -22,7 +22,7 @@ func RouterKeys(d *Dispatcher, r *router.Router) {
 		Set: func(v string) error {
 			mode, err := strconv.ParseUint(v, 10, 8)
 			if err != nil || mode > 2 {
-				return errors.New("expected 0, 1, or 2")
+				return ReplyError("Error, must be 0,1, or 2")
 			}
 			r.SetPathHashMode(uint8(mode))
 			return nil
@@ -33,7 +33,7 @@ func RouterKeys(d *Dispatcher, r *router.Router) {
 		Set: func(v string) error {
 			level, ok := router.ParseLoopDetectLevel(v)
 			if !ok {
-				return errors.New("expected off/minimal/moderate/strict")
+				return ReplyError("Error, must be: off, minimal, moderate, or strict")
 			}
 			r.SetLoopDetect(level)
 			return nil
@@ -57,7 +57,7 @@ func RouterKeys(d *Dispatcher, r *router.Router) {
 		Set: func(v string) error {
 			freq, bw, sf, cr, ok := ParseRadio(v)
 			if !ok {
-				return errors.New("invalid radio params")
+				return ReplyError("Error, invalid radio params")
 			}
 			r.SetRadio(router.RadioParams{FrequencyMHz: freq, BandwidthKHz: bw, SpreadingFactor: sf, CodingRate: cr})
 			return nil
@@ -80,7 +80,7 @@ func setHops(v string, set func(int)) error {
 		return errors.New("expected a non-negative number")
 	}
 	if hops > codec.MaxPathSize {
-		return errors.New("max 64")
+		return ReplyError("Error, max 64")
 	}
 	set(hops)
 	return nil
@@ -92,7 +92,7 @@ func delayFactorKey(get func() float64, set func(float64)) ConfigKey {
 		Set: func(v string) error {
 			f, err := strconv.ParseFloat(v, 64)
 			if err != nil || math.IsNaN(f) || f < 0 || f > 2 {
-				return errors.New("must be 0-2")
+				return ReplyError("Error, must be 0-2")
 			}
 			set(f)
 			return nil
@@ -163,17 +163,17 @@ func PasswordKeys(d *Dispatcher, p Passwords) {
 	d.Key("password", ConfigKey{Set: func(v string) error {
 		v = codec.TruncateUTF8(v, MaxPasswordLen)
 		if v == *p.Guest || (*p.ReadOnly != "" && v == *p.ReadOnly) {
-			return errors.New("must differ from guest and ro passwords")
+			return ReplyError("Error, must differ from guest and ro passwords")
 		}
 		*p.Admin = v
 		return nil
-	}})
-	d.Command("password", func(args []string) string {
-		if len(args) == 0 {
-			return "Error: usage: password <new>"
+	}, Verbatim: true})
+	d.Handle("password", func(c Call) string {
+		if c.Rest == "" {
+			return "Unknown command"
 		}
-		if err := d.Set("password", strings.Join(args, " ")); err != nil {
-			return "Error: " + err.Error()
+		if err := d.Set("password", c.Rest); err != nil {
+			return err.Error()
 		}
 		return "password now: " + *p.Admin
 	})
@@ -182,24 +182,26 @@ func PasswordKeys(d *Dispatcher, p Passwords) {
 		Set: func(v string) error {
 			v = codec.TruncateUTF8(v, MaxPasswordLen)
 			if v != "" && (v == *p.Admin || v == *p.ReadOnly) {
-				return errors.New("must differ from admin and ro passwords")
+				return ReplyError("Error, must differ from admin and ro passwords")
 			}
 			*p.Guest = v
 			return nil
 		},
 		AllowEmpty: true,
+		Verbatim:   true,
 	})
 	d.Key("ro.password", ConfigKey{
 		Get: func() string { return *p.ReadOnly },
 		Set: func(v string) error {
 			v = codec.TruncateUTF8(v, MaxPasswordLen)
 			if v != "" && (v == *p.Admin || v == *p.Guest) {
-				return errors.New("must differ from admin and guest passwords")
+				return ReplyError("Error, must differ from admin and guest passwords")
 			}
 			*p.ReadOnly = v
 			return nil
 		},
 		AllowEmpty: true,
+		Verbatim:   true,
 	})
 }
 
@@ -212,9 +214,10 @@ func IdentityKeys(d *Dispatcher, appData *codec.AdvertAppData) {
 			if !codec.IsValidAdvertName(v) {
 				return ErrBadNameChars
 			}
-			appData.Name = v
+			appData.Name = codec.TruncateUTF8(v, MaxNameLen)
 			return nil
 		},
+		Verbatim: true,
 	})
 	coordKey := func(dst **float64, errMsg string) ConfigKey {
 		return ConfigKey{
@@ -239,10 +242,66 @@ func IdentityKeys(d *Dispatcher, appData *codec.AdvertAppData) {
 	d.Key("lon", coordKey(&appData.Lon, "bad longitude"))
 }
 
+// MaxNameLen is the longest node name firmware keeps (a 32-byte buffer).
+const MaxNameLen = 31
+
+// MaxOwnerInfoLen is the longest owner.info firmware keeps (a 120-byte buffer).
+const MaxOwnerInfoLen = 119
+
+// OwnerInfoKey returns firmware's owner.info key over info. Firmware stores
+// each '|' as a newline, so the owner info can span lines, and shows newlines
+// as '|' again.
+func OwnerInfoKey(info *string) ConfigKey {
+	return ConfigKey{
+		Get: func() string { return strings.ReplaceAll(*info, "\n", "|") },
+		Set: func(v string) error {
+			*info = codec.TruncateUTF8(strings.ReplaceAll(v, "|", "\n"), MaxOwnerInfoLen)
+			return nil
+		},
+		Verbatim: true,
+	}
+}
+
 // FormatClock formats epoch seconds as the "clock" command's reply.
 func FormatClock(epoch uint32) string {
 	t := time.Unix(int64(epoch), 0).UTC()
-	return fmt.Sprintf("%02d:%02d - %02d/%02d/%04d UTC", t.Hour(), t.Minute(), t.Day(), t.Month(), t.Year())
+	return fmt.Sprintf("%02d:%02d - %d/%d/%d UTC", t.Hour(), t.Minute(), t.Day(), int(t.Month()), t.Year())
+}
+
+// ClockSync implements "clock sync": set the clock to one second past the
+// remote command's timestamp, if that is ahead of now. From the local console
+// the timestamp is 0, so it never is. A nil set reports "unsupported".
+func ClockSync(now, senderTimestamp uint32, set func(epoch uint32) error) string {
+	if set == nil {
+		return "unsupported"
+	}
+	if senderTimestamp <= now {
+		return "ERR: clock cannot go backwards"
+	}
+	return setClockReply(senderTimestamp+1, set)
+}
+
+// SetTime implements "time <epoch>", which firmware only lets move the clock
+// forward. A nil set reports "unsupported".
+func SetTime(now uint32, set func(epoch uint32) error, arg string) string {
+	if set == nil {
+		return "unsupported"
+	}
+	epoch, err := strconv.ParseUint(strings.TrimSpace(arg), 10, 32)
+	if err != nil {
+		return "Error: bad epoch"
+	}
+	if uint32(epoch) <= now {
+		return "(ERR: clock cannot go backwards)"
+	}
+	return setClockReply(uint32(epoch), set)
+}
+
+func setClockReply(epoch uint32, set func(uint32) error) string {
+	if err := set(epoch); err != nil {
+		return "Error: " + err.Error()
+	}
+	return "OK - clock set: " + FormatClock(epoch)
 }
 
 // RegionCommand runs a "region ..." subcommand against r's region map, saving

@@ -3,6 +3,7 @@ package node
 import (
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -43,11 +44,15 @@ func TestRepeaterCLI_Callbacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := n.cli.Execute("time 12345"); got != "OK" {
-		t.Errorf("time = %q, want OK", got)
+	future := n.base.Clock().GetCurrentTime() + 1000
+	if got := n.cli.Execute(fmt.Sprintf("time %d", future)); got != "OK - clock set: "+cli.FormatClock(future) {
+		t.Errorf("time = %q, want OK - clock set", got)
 	}
-	if gotEpoch != 12345 {
-		t.Errorf("OnSetClock epoch = %d, want 12345", gotEpoch)
+	if gotEpoch != future {
+		t.Errorf("OnSetClock epoch = %d, want %d", gotEpoch, future)
+	}
+	if got := n.cli.Execute("time 12345"); got != "(ERR: clock cannot go backwards)" {
+		t.Errorf("time in the past = %q", got)
 	}
 	if got := n.cli.Execute("reboot"); got != "OK" {
 		t.Errorf("reboot = %q, want OK", got)
@@ -65,8 +70,11 @@ func TestRepeaterCLI_NeighborRemove(t *testing.T) {
 	id[0] = 0xAB
 	n.neighbors.put(id, 0, 100, 40)
 
-	if got := n.cli.Execute("neighbor.remove ff"); got != "ERR: neighbor not found" {
-		t.Errorf("remove miss = %q, want not found", got)
+	if got := n.cli.Execute("neighbor.remove ff"); got != "OK" {
+		t.Errorf("remove miss = %q, want OK", got)
+	}
+	if got := n.cli.Execute("neighbor.remove zz"); got != "ERR: bad pubkey" {
+		t.Errorf("remove bad hex = %q", got)
 	}
 	if got := n.cli.Execute("neighbor.remove ab"); got != "OK" {
 		t.Errorf("remove hit = %q, want OK", got)
@@ -91,8 +99,11 @@ func TestRepeaterCLI_GetACL(t *testing.T) {
 
 func TestRepeaterCLI_DiscoverNeighbors(t *testing.T) {
 	n, _ := newTestRepeater(t, "adminpw", "guestpw")
-	if got := n.cli.Execute("discover.neighbors"); got != "OK" {
-		t.Errorf("discover.neighbors = %q, want OK", got)
+	if got := n.cli.Execute("discover.neighbors"); got != "OK - Discover sent" {
+		t.Errorf("discover.neighbors = %q", got)
+	}
+	if got := n.cli.Execute("discover.neighbors now"); got != "Err - discover.neighbors has no options" {
+		t.Errorf("discover.neighbors now = %q", got)
 	}
 }
 
@@ -106,7 +117,7 @@ func TestRepeaterCLI_FloodCaps(t *testing.T) {
 	if r.GetMaxAdvertFloodHops() != 5 {
 		t.Errorf("flood.max.advert = %d, want 5", r.GetMaxAdvertFloodHops())
 	}
-	if got := n.cli.Execute("get flood.max.advert"); got != "5" {
+	if got := n.cli.Execute("get flood.max.advert"); got != "> 5" {
 		t.Errorf("get flood.max.advert = %q, want 5", got)
 	}
 
@@ -125,7 +136,7 @@ func TestRepeaterCLI_FloodCaps(t *testing.T) {
 		t.Errorf("set flood.max.unscoped 0 = %q, limit %d, want OK and 0", got, r.GetMaxUnscopedFloodHops())
 	}
 	for _, key := range []string{"flood.max", "flood.max.advert", "flood.max.unscoped"} {
-		if got := n.cli.Execute("set " + key + " 65"); got != "Error: max 64" {
+		if got := n.cli.Execute("set " + key + " 65"); got != "Error, max 64" {
 			t.Errorf("set %s 65 = %q, want Error: max 64", key, got)
 		}
 	}
@@ -138,7 +149,7 @@ func TestRepeaterCLI_AdvertIntervals(t *testing.T) {
 	if got := n.cli.Execute("set advert.interval 90"); got != "OK" {
 		t.Fatalf("set advert.interval = %q, want OK", got)
 	}
-	if got := n.cli.Execute("get advert.interval"); got != "90" {
+	if got := n.cli.Execute("get advert.interval"); got != "> 90" {
 		t.Errorf("get advert.interval = %q, want 90", got)
 	}
 	if got := n.advertSched.LocalInterval(); got != 45 {
@@ -165,7 +176,7 @@ func TestRepeaterCLI_MultiAcks(t *testing.T) {
 	if got := n.base.GetExtraAckTransmits(); got != 2 {
 		t.Errorf("ExtraAckTransmits = %d, want 2", got)
 	}
-	if got := n.cli.Execute("get multi.acks"); got != "2" {
+	if got := n.cli.Execute("get multi.acks"); got != "> 2" {
 		t.Errorf("get multi.acks = %q, want 2", got)
 	}
 }
@@ -223,7 +234,7 @@ func TestRepeaterCLI_OwnerInfo(t *testing.T) {
 	if n.cfg.OwnerInfo != "hello there" {
 		t.Errorf("OwnerInfo = %q, want %q", n.cfg.OwnerInfo, "hello there")
 	}
-	if got := n.cli.Execute("get owner.info"); got != "hello there" {
+	if got := n.cli.Execute("get owner.info"); got != "> hello there" {
 		t.Errorf("get owner.info = %q", got)
 	}
 }
@@ -272,7 +283,7 @@ func TestRepeater_RelayDelayDefaultsAndCLI(t *testing.T) {
 		t.Errorf("router txdelay = %v, want 1.25", f)
 	}
 	for _, cmd := range []string{"set txdelay 3", "set direct.txdelay -1", "set direct.txdelay nope", "set txdelay nan", "set direct.txdelay NaN"} {
-		if got := n.ExecuteCLI(cmd); got != "Error: must be 0-2" {
+		if got := n.ExecuteCLI(cmd); got != "Error, must be 0-2" {
 			t.Errorf("%q = %q, want Error: must be 0-2", cmd, got)
 		}
 	}

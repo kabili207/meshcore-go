@@ -1691,3 +1691,31 @@ func TestHoldOff_LoginAndPost(t *testing.T) {
 		t.Error("pushed during the hold-off after a post")
 	}
 }
+
+// A CLI command over the mesh carries its sender timestamp, so commands
+// firmware keeps to the serial console are refused.
+func TestHandleTextMessage_RemoteCLIIsNotSerial(t *testing.T) {
+	h := newTestHarness(t)
+	sender := &mockSender{}
+	h.server.SetSender(sender)
+	_, clientID := h.makeClientKeyAndContact(t)
+	if _, err := h.clients.AddClient(&ClientInfo{Client: acl.Client{ID: clientID, Permissions: codec.PermACLAdmin}}); err != nil {
+		t.Fatal(err)
+	}
+	h.server.HandleTextMessage(&event.TextMessageReceived{
+		Event:     event.Event{From: clientID},
+		Message:   "stats-core",
+		TxtType:   codec.TxtTypeCLI,
+		Timestamp: h.clk.GetCurrentTime(),
+	})
+	if len(sender.replies) != 1 {
+		t.Fatalf("got %d replies, want 1", len(sender.replies))
+	}
+	content, err := codec.ParseTxtMsgContent(sender.replies[0].plaintext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content.Message != "Unknown command" {
+		t.Errorf("remote stats-core = %q, want Unknown command", content.Message)
+	}
+}

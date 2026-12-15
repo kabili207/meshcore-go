@@ -15,7 +15,7 @@ func TestDispatcher_GetSet(t *testing.T) {
 		}).
 		AfterSet(func(k, v string) { afterKey, afterVal = k, v })
 
-	if got := d.Execute("get name"); got != "Alice" {
+	if got := d.Execute("get name"); got != "> Alice" {
 		t.Errorf("get name = %q, want Alice", got)
 	}
 	if got := d.Execute("set name Bob"); got != "OK" {
@@ -51,11 +51,11 @@ func TestDispatcher_SetError(t *testing.T) {
 
 func TestDispatcher_ReadOnlyKey(t *testing.T) {
 	d := New().Key("public.key", ConfigKey{Get: func() string { return "abcd" }})
-	if got := d.Execute("get public.key"); got != "abcd" {
-		t.Errorf("get = %q, want abcd", got)
+	if got := d.Execute("get public.key"); got != "> abcd" {
+		t.Errorf("get = %q, want > abcd", got)
 	}
-	if got := d.Execute("set public.key zzz"); got != "??: public.key" {
-		t.Errorf("set read-only = %q, want '??: public.key'", got)
+	if got := d.Execute("set public.key zzz"); got != "unknown config: public.key zzz" {
+		t.Errorf("set read-only = %q, want unknown config", got)
 	}
 }
 
@@ -64,17 +64,17 @@ func TestDispatcher_UnknownKey(t *testing.T) {
 	if got := d.Execute("get nope"); got != "??: nope" {
 		t.Errorf("get unknown = %q", got)
 	}
-	if got := d.Execute("set nope x"); got != "??: nope" {
+	if got := d.Execute("set nope x"); got != "unknown config: nope x" {
 		t.Errorf("set unknown = %q", got)
 	}
 }
 
 func TestDispatcher_MissingArgs(t *testing.T) {
 	d := New()
-	if got := d.Execute("get"); got != "??: (missing key)" {
+	if got := d.Execute("get"); got != "??: " {
 		t.Errorf("get no key = %q", got)
 	}
-	if got := d.Execute("set name"); got != "Error: missing value" {
+	if got := d.Execute("set name"); got != "unknown config: name" {
 		t.Errorf("set no value = %q", got)
 	}
 	if got := d.Execute(""); got != "" {

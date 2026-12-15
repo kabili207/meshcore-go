@@ -12,19 +12,30 @@ import (
 	"github.com/kabili207/meshcore-go/device/router"
 )
 
-// executeCLI dispatches a CLI command string and returns the reply text.
-// Returns "" for no reply.
-func (s *Server) executeCLI(cmd string) string {
-	// Config get/set access is serialized under s.mu (the command handlers use
-	// their own thread-safe stores, so the broader lock is harmless).
+// executeCLI dispatches a CLI command string, received with the given sender
+// timestamp (0 from the local console), and returns the reply text. Returns ""
+// for no reply.
+func (s *Server) executeCLI(senderTimestamp uint32, cmd string) string {
+	cmd = strings.TrimLeft(cmd, " ")
 	// Firmware v1.18 intercepts just this form; "set repeat off" and
 	// "get repeat" still reach the repeat key.
-	if strings.HasPrefix(strings.TrimLeft(cmd, " "), "set repeat on") {
+	if strings.HasPrefix(cmd, "set repeat on") {
 		return "ERR - " + errRepeatDeprecated.Error()
 	}
+	// Storing a post takes s.mu itself.
+	if msg, ok := strings.CutPrefix(cmd, "room.post"); ok {
+		msg = strings.TrimLeft(msg, " ")
+		if msg == "" {
+			return "ERR empty message"
+		}
+		s.storePost(s.cfg.PublicKey, msg)
+		return "OK"
+	}
+	// Config get/set access is serialized under s.mu (the command handlers use
+	// their own thread-safe stores, so the broader lock is harmless).
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cli.Execute(cmd)
+	return s.cli.ExecuteFrom(senderTimestamp, cmd)
 }
 
 // errRepeatDeprecated is firmware's refusal to turn on repeat for a room server.
@@ -37,7 +48,7 @@ var errRepeatDeprecated = errors.New("repeat now deprecated")
 // over-the-air path), so a local console bridge may drive it concurrently with
 // remote admin CLI. Returns "" for commands that produce no reply.
 func (s *Server) ExecuteCLI(cmd string) string {
-	return s.executeCLI(cmd)
+	return s.executeCLI(0, cmd)
 }
 
 // SetConfig applies a CLI config key programmatically, firing OnSettingChanged
@@ -98,22 +109,13 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 			}
 			return "off"
 		},
+		// As in firmware, anything but "on" turns it off.
 		Set: func(v string) error {
-			switch v {
-			case "on":
-				s.cfg.AllowReadOnly = true
-			case "off":
-				s.cfg.AllowReadOnly = false
-			default:
-				return errors.New("expected on/off")
-			}
+			s.cfg.AllowReadOnly = strings.HasPrefix(v, "on")
 			return nil
 		},
 	})
-	d.Key("owner.info", cli.ConfigKey{
-		Get: func() string { return s.cfg.OwnerInfo },
-		Set: func(v string) error { s.cfg.OwnerInfo = v; return nil },
-	})
+	d.Key("owner.info", cli.OwnerInfoKey(&s.cfg.OwnerInfo))
 
 	// Advert interval keys are only registered when the node wired scheduler
 	// hooks (RoomNode does; a bare Server does not).
@@ -125,30 +127,36 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 		d.Key("flood.advert.interval", flood)
 	}
 	if send := s.cfg.SendAdvert; send != nil {
-		d.Command("advert", func([]string) string { send(true); return "OK" })
-		d.Command("advert.zerohop", func([]string) string { send(false); return "OK" })
+		d.Command("advert", func([]string) string { send(true); return "OK - Advert sent" })
+		d.Command("advert.zerohop", func([]string) string { send(false); return "OK - zerohop advert sent" })
 	}
 	if s.cfg.GetMultiAcks != nil && s.cfg.SetMultiAcks != nil {
 		d.Key("multi.acks", cli.MultiAcksKey(s.cfg.GetMultiAcks, s.cfg.SetMultiAcks))
 	}
 
 	// --- Read-only keys ---
-	d.Key("public.key", cli.ConfigKey{Get: func() string { return hex.EncodeToString(s.cfg.PublicKey[:]) }})
+	d.Key("public.key", cli.ConfigKey{Get: func() string { return strings.ToUpper(hex.EncodeToString(s.cfg.PublicKey[:])) }})
 	d.Key("role", cli.ConfigKey{Get: func() string { return "room_server" }})
 	d.Key("bootloader.ver", cli.ConfigKey{Get: func() string {
 		if s.cfg.BootloaderVersion != "" {
-			return s.cfg.BootloaderVersion
+			return "> " + s.cfg.BootloaderVersion
 		}
-		return "ERROR: unsupported"
-	}})
+		return "Error: unsupported"
+	}, Raw: true})
 	// "get acl" dumps the client table.
-	d.Key("acl", cli.ConfigKey{Get: func() string { return s.cliACL() }})
+	d.Key("acl", cli.ConfigKey{Get: func() string { return s.cliACL() }, Raw: true, SerialOnly: true})
 
 	// --- Commands ---
-	// "clock sync" just reports the time too: the host clock is authoritative,
-	// and setting it is opt-in through "time <epoch>" and OnSetClock.
-	d.Command("clock", func([]string) string { return cli.FormatClock(s.cfg.Clock.GetCurrentTime()) })
-	d.Command("time", func(args []string) string { return cli.SetClock(s.cfg.OnSetClock, args) })
+	d.Handle("clock", func(c cli.Call) string {
+		now := s.cfg.Clock.GetCurrentTime()
+		if c.Rest == "sync" || strings.HasPrefix(c.Rest, "sync ") {
+			return cli.ClockSync(now, c.SenderTimestamp, s.cfg.OnSetClock)
+		}
+		return cli.FormatClock(now)
+	})
+	d.Handle("time", func(c cli.Call) string {
+		return cli.SetTime(s.cfg.Clock.GetCurrentTime(), s.cfg.OnSetClock, c.Rest)
+	})
 	d.Command("reboot", func([]string) string { return cli.Reboot(s.cfg.OnReboot) })
 	// Firmware matches "ver" as a 3-char prefix, so "ver" and "version" both hit
 	// the same handler. Register both explicitly since our dispatcher matches the
@@ -159,9 +167,17 @@ func (s *Server) buildCLI() *cli.Dispatcher {
 	d.Command("region", func(args []string) string {
 		return cli.RegionCommand(s.cfg.Router, s.cfg.OnRegionsChanged, args)
 	})
-	d.Command("stats-packets", func([]string) string { return s.cfg.Router.Counters().Snapshot().String() })
-	d.Command("stats-core", func([]string) string { return s.cliStatsCore() })
-	d.Command("stats-radio", func([]string) string { return "unsupported" })
+	serialOnly := func(name string, fn func() string) {
+		d.Handle(name, func(c cli.Call) string {
+			if c.Remote() {
+				return "Unknown command"
+			}
+			return fn()
+		})
+	}
+	serialOnly("stats-packets", func() string { return s.cfg.Router.Counters().Snapshot().String() })
+	serialOnly("stats-core", s.cliStatsCore)
+	serialOnly("stats-radio", func() string { return "unsupported" })
 	d.Command("clear", func(args []string) string {
 		if len(args) >= 1 && args[0] == "stats" {
 			return s.cliClearStats()
@@ -271,11 +287,8 @@ type StatsResetter interface {
 }
 
 func (s *Server) cliClearStats() string {
-	if s.cfg.Stats == nil {
-		return "OK"
-	}
 	if resetter, ok := s.cfg.Stats.(StatsResetter); ok {
 		resetter.ResetStats()
 	}
-	return "OK"
+	return "(OK - stats reset)"
 }

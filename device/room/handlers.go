@@ -171,8 +171,13 @@ func (s *Server) HandleTextMessage(evt *event.TextMessageReceived) {
 	}
 }
 
-// storePost adds a post from a client, stamped with our own clock.
+// maxPostTextLen is the longest post firmware keeps (MAX_POST_TEXT_LEN - 1).
+const maxPostTextLen = 150
+
+// storePost adds a post, stamped with our own clock. A room.post command
+// stores one under the room's own key.
 func (s *Server) storePost(senderID core.MeshCoreID, message string) {
+	message = codec.TruncateUTF8(message, maxPostTextLen)
 	postNowTS := s.cfg.Clock.GetCurrentTimeUnique()
 	_ = s.cfg.Posts.AddPost(&PostInfo{
 		Timestamp: postNowTS,
@@ -194,7 +199,7 @@ func (s *Server) handleCLICommandEvent(reply event.ReplyContext, senderID core.M
 		"peer", senderID.String(),
 		"cmd", cmd)
 
-	replyText := s.executeCLI(cmd)
+	replyText := s.executeCLI(cmdTS, cmd)
 	if replyText == "" {
 		return
 	}

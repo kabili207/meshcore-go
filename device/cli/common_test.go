@@ -14,12 +14,12 @@ func TestPasswordKeys(t *testing.T) {
 	d.AfterSet(func(k, v string) { saved = append(saved, [2]string{k, v}) })
 
 	for _, tc := range []struct{ cmd, want string }{
-		{"password guest", "Error: must differ from guest and ro passwords"},
+		{"password guest", "Error, must differ from guest and ro passwords"},
 		{"password a much longer password", "password now: a much longer p"}, // firmware keeps 15 bytes
-		{"set ro.password guest", "Error: must differ from admin and guest passwords"},
+		{"set ro.password guest", "Error, must differ from admin and guest passwords"},
 		{"set ro.password ro", "OK"},
-		{"password ro", "Error: must differ from guest and ro passwords"},
-		{"set guest.password ro", "Error: must differ from admin and ro passwords"},
+		{"password ro", "Error, must differ from guest and ro passwords"},
+		{"set guest.password ro", "Error, must differ from admin and ro passwords"},
 		{"get password", "??: password"},
 	} {
 		if got := d.Execute(tc.cmd); got != tc.want {
@@ -79,7 +79,7 @@ func TestIdentityKeys(t *testing.T) {
 	if got := d.Execute("set name other"); got != "OK" || ad.Name != "other" {
 		t.Errorf("set name = %q, name %q", got, ad.Name)
 	}
-	if got := d.Execute("set name bad:name"); got != "Error: bad chars" {
+	if got := d.Execute("set name bad:name"); got != "Error, bad chars" {
 		t.Errorf("set name bad:name = %q", got)
 	}
 }
