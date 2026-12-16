@@ -100,9 +100,8 @@ func TestRoomCLI_Unknown(t *testing.T) {
 func TestRoomCLI_Version(t *testing.T) {
 	h := newTestHarness(t)
 
-	// With no build date, the reply still carries the firmware version and a
-	// "(Build: ...)" portion the phone apps parse.
-	want := cli.FirmwareVersion + " (Build: unknown)"
+	// With no build date, the reply reports the release's own build date.
+	want := cli.FirmwareVersion + " (Build: " + cli.FirmwareBuildDate + ")"
 	if got := h.server.ExecuteCLI("ver"); got != want {
 		t.Errorf("ver = %q, want %q", got, want)
 	}
