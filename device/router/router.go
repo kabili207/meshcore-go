@@ -376,11 +376,7 @@ func (r *Router) drainReady(gate *txGate) {
 		if entry == nil {
 			return
 		}
-		if entry.SendToAll {
-			r.broadcastToAllTransports(entry.Packet)
-		} else {
-			r.broadcastToTransports(entry.Packet, entry.ExcludeSource)
-		}
+		r.broadcastToAllTransports(entry.Packet)
 		r.notifyMonitor(entry.Packet, transport.PacketSourceLocal)
 		gate.charge(time.Now(), set.AirtimeFactor, packetAirtime(set.Radio, entry.Packet))
 	}
@@ -388,17 +384,13 @@ func (r *Router) drainReady(gate *txGate) {
 
 // enqueue adds a packet to the send queue if the drain goroutine is running,
 // otherwise sends synchronously.
-func (r *Router) enqueue(pkt *codec.Packet, priority uint8, delay time.Duration, excludeSource transport.PacketSource, sendToAll bool) {
+func (r *Router) enqueue(pkt *codec.Packet, priority uint8, delay time.Duration) {
 	if !r.started {
-		if sendToAll {
-			r.broadcastToAllTransports(pkt)
-		} else {
-			r.broadcastToTransports(pkt, excludeSource)
-		}
+		r.broadcastToAllTransports(pkt)
 		r.notifyMonitor(pkt, transport.PacketSourceLocal)
 		return
 	}
-	r.queue.Push(pkt, priority, delay, excludeSource, sendToAll)
+	r.queue.Push(pkt, priority, delay)
 }
 
 // SetPacketHandler sets the callback for packets that should be processed by
@@ -825,7 +817,7 @@ func (r *Router) handleDirectForward(pkt *codec.Packet, src transport.PacketSour
 		// Forward it out with empty path.
 	}
 
-	r.enqueue(pkt, PriorityDirect, delay, src, false)
+	r.enqueue(pkt, PriorityDirect, delay)
 }
 
 // forwardAck creates a new ACK packet from the forwarded packet's payload
@@ -863,10 +855,10 @@ func (r *Router) forwardAck(pkt *codec.Packet, delay time.Duration) {
 			Path:         append([]byte(nil), pkt.Path...),
 			Payload:      codec.BuildMultipartPayload(uint8(extra), codec.PayloadTypeAck, pkt.Payload),
 		}
-		r.enqueue(mp, PriorityDirect, delay, 0, true)
+		r.enqueue(mp, PriorityDirect, delay)
 		delay += MultiAckSpacing
 	}
-	r.enqueue(ackPkt, PriorityDirect, delay, 0, true)
+	r.enqueue(ackPkt, PriorityDirect, delay)
 }
 
 // retransmitDelay picks the random wait before relaying pkt: 0 to 5t, where t
@@ -944,7 +936,7 @@ func (r *Router) routeFloodForward(pkt *codec.Packet, src transport.PacketSource
 
 	// Firmware uses hop count as priority for flood forwarding:
 	// closer sources get lower (better) priority.
-	r.enqueue(fwd, uint8(newInfo.HopCount), r.retransmitDelay(fwd, set.Radio, set.TxDelayFactor), src, false)
+	r.enqueue(fwd, uint8(newInfo.HopCount), r.retransmitDelay(fwd, set.Radio, set.TxDelayFactor))
 }
 
 // regionAllowsFlood applies the RegionMap policy to a flood packet's forwarding
@@ -975,31 +967,6 @@ func (r *Router) dispatchToApp(pkt *codec.Packet, src transport.PacketSource) {
 	}
 }
 
-// broadcastToTransports sends a packet to all registered transports except the
-// one identified by excludeSource. This prevents echoing a packet back to the
-// transport it arrived on.
-func (r *Router) broadcastToTransports(pkt *codec.Packet, excludeSource transport.PacketSource) {
-	r.mu.RLock()
-	entries := make([]transportEntry, len(r.transports))
-	copy(entries, r.transports)
-	r.mu.RUnlock()
-
-	for _, entry := range entries {
-		if entry.source == excludeSource {
-			continue
-		}
-		if !entry.transport.IsConnected() {
-			continue
-		}
-		if err := entry.transport.SendPacket(pkt); err != nil {
-			r.log.Warn("failed to send packet",
-				"transport", entry.source, "error", err)
-		} else {
-			r.counters.PacketsSent.Add(1)
-		}
-	}
-}
-
 // SendFlood prepares and sends a packet in flood mode.
 // The path is cleared, the packet is marked as seen (to prevent loopback),
 // and it is sent to all connected transports.
@@ -1016,13 +983,13 @@ func (r *Router) SendFlood(pkt *codec.Packet) {
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentFlood.Add(1)
-	r.enqueue(pkt, floodPriority(pkt), 0, 0, true)
+	r.enqueue(pkt, floodPriority(pkt), 0)
 }
 
 // SendRaw queues a packet exactly as given, with no route, path or dedup
 // handling, as firmware's Dispatcher::sendPacket does. Priority 0 is highest.
 func (r *Router) SendRaw(pkt *codec.Packet, priority uint8) {
-	r.enqueue(pkt, priority, 0, 0, true)
+	r.enqueue(pkt, priority, 0)
 }
 
 // SendTrace broadcasts a TRACE packet. TRACE routing is driven by the relay
@@ -1038,7 +1005,7 @@ func (r *Router) SendTrace(pkt *codec.Packet) {
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentDirect.Add(1)
-	r.enqueue(pkt, PriorityTrace, 0, 0, true)
+	r.enqueue(pkt, PriorityTrace, 0)
 }
 
 // SetSendScope sets the scope override used by SendFloodScoped and
@@ -1184,7 +1151,7 @@ func (r *Router) sendFloodWithScope(pkt *codec.Packet, scope TransportKey, delay
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentFlood.Add(1)
-	r.enqueue(pkt, floodPriority(pkt), delay, 0, true)
+	r.enqueue(pkt, floodPriority(pkt), delay)
 }
 
 // SendFloodAsRelay floods a packet as though this node had already relayed it
@@ -1236,7 +1203,7 @@ func (r *Router) sendFloodAsRelay(pkt *codec.Packet, scope TransportKey) {
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentFlood.Add(1)
-	r.enqueue(pkt, floodPriority(pkt), 0, 0, true)
+	r.enqueue(pkt, floodPriority(pkt), 0)
 }
 
 // SendDirect prepares and sends a packet in direct routing mode.
@@ -1266,7 +1233,7 @@ func (r *Router) SendDirectDelayed(pkt *codec.Packet, path []byte, delay time.Du
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentDirect.Add(1)
-	r.enqueue(pkt, directPriority(pkt), delay, 0, true)
+	r.enqueue(pkt, directPriority(pkt), delay)
 }
 
 // SendDirectPath sends pkt along a stored path, given in the form contacts and
@@ -1294,7 +1261,7 @@ func (r *Router) SendDirectPath(pkt *codec.Packet, pathLen uint8, path []byte, d
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentDirect.Add(1)
-	r.enqueue(pkt, directPriority(pkt), delay, 0, true)
+	r.enqueue(pkt, directPriority(pkt), delay)
 }
 
 // SendFloodPath prepares and sends a PATH packet in flood mode with a delay.
@@ -1312,7 +1279,7 @@ func (r *Router) SendFloodPath(pkt *codec.Packet) {
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentFlood.Add(1)
-	r.enqueue(pkt, floodPriority(pkt), PathSendDelay, 0, true)
+	r.enqueue(pkt, floodPriority(pkt), PathSendDelay)
 }
 
 // SendZeroHop prepares and sends a packet as a zero-hop direct packet.
@@ -1334,7 +1301,7 @@ func (r *Router) SendZeroHopDelayed(pkt *codec.Packet, delay time.Duration) {
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentDirect.Add(1)
-	r.enqueue(pkt, PriorityDirect, delay, 0, true)
+	r.enqueue(pkt, PriorityDirect, delay)
 }
 
 // SendZeroHopWithCodes sends pkt to neighbors only as TRANSPORT_DIRECT with
@@ -1351,11 +1318,14 @@ func (r *Router) SendZeroHopWithCodes(pkt *codec.Packet, codes [2]uint16) {
 	r.dedup.MarkSeen(pkt)
 
 	r.counters.SentDirect.Add(1)
-	r.enqueue(pkt, PriorityDirect, 0, 0, true)
+	r.enqueue(pkt, PriorityDirect, 0)
 }
 
-// broadcastToAllTransports sends a packet to every connected transport.
-// Used for outbound packets originated by this node (no source to exclude).
+// broadcastToAllTransports sends a packet to every connected transport,
+// including the one a relayed packet arrived on. Firmware does the same: a
+// repeater hands every packet it transmits to its bridge (bridge.source logTx),
+// and receivers drop the echo as already seen. Excluding the source left a node
+// whose only link is one transport unable to relay anything.
 func (r *Router) broadcastToAllTransports(pkt *codec.Packet) {
 	r.mu.RLock()
 	entries := make([]transportEntry, len(r.transports))

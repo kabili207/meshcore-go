@@ -63,5 +63,5 @@ func (r *Router) handleTrace(pkt *codec.Packet, src transport.PacketSource) {
 	}
 	fwd.PathLen++
 
-	r.enqueue(fwd, PriorityTrace, r.retransmitDelay(fwd, set.Radio, set.DirectTxDelayFactor), src, false)
+	r.enqueue(fwd, PriorityTrace, r.retransmitDelay(fwd, set.Radio, set.DirectTxDelayFactor))
 }

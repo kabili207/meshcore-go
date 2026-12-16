@@ -289,7 +289,7 @@ func TestHandleTrace_MaxPathSize(t *testing.T) {
 	}
 }
 
-func TestHandleTrace_ExcludesSource(t *testing.T) {
+func TestHandleTrace_RelaysToEveryTransport(t *testing.T) {
 	mqtt := newMockTransport()
 	serial := newMockTransport()
 	r := New(Config{
@@ -307,14 +307,30 @@ func TestHandleTrace_ExcludesSource(t *testing.T) {
 		10,
 	)
 
-	// Arrives from serial — should forward to MQTT, not back to serial
 	r.HandlePacket(pkt, transport.PacketSourceSerial)
 
 	if mqtt.sentCount() != 1 {
 		t.Errorf("MQTT should receive forwarded trace, got %d", mqtt.sentCount())
 	}
-	if serial.sentCount() != 0 {
-		t.Errorf("serial should NOT receive echo, got %d", serial.sentCount())
+	if serial.sentCount() != 1 {
+		t.Errorf("serial should receive the relayed trace, got %d", serial.sentCount())
+	}
+}
+
+// A node whose only link is one transport, such as an MQTT-only repeater, must
+// relay a trace back out on it.
+func TestHandleTrace_SingleTransportRelays(t *testing.T) {
+	mqtt := newMockTransport()
+	r := New(Config{
+		SelfID:         traceID(0xAA),
+		ForwardPackets: true,
+	})
+	r.AddTransport(mqtt, transport.PacketSourceMQTT)
+
+	r.HandlePacket(makeTracePacket([]byte{0xAA, 0xBB}, 0x00, 0, nil, 10), transport.PacketSourceMQTT)
+
+	if mqtt.sentCount() != 1 {
+		t.Errorf("trace was not relayed on the only transport, got %d sends", mqtt.sentCount())
 	}
 }
 
