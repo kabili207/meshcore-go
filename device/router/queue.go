@@ -5,15 +5,11 @@ import (
 	"time"
 
 	"github.com/kabili207/meshcore-go/core/codec"
-	"github.com/kabili207/meshcore-go/transport"
 )
 
-// QueueEntry is returned by Pop and contains the packet along with routing
-// metadata indicating which transports should receive it.
+// QueueEntry is returned by Pop and contains the packet to send.
 type QueueEntry struct {
-	Packet        *codec.Packet
-	ExcludeSource transport.PacketSource
-	SendToAll     bool // if true, send to all transports (ignore ExcludeSource)
+	Packet *codec.Packet
 }
 
 // SendQueue is a priority-ordered outbound packet queue.
@@ -25,11 +21,9 @@ type SendQueue struct {
 }
 
 type queueItem struct {
-	pkt           *codec.Packet
-	priority      uint8
-	readyAt       time.Time
-	excludeSource transport.PacketSource
-	sendToAll     bool
+	pkt      *codec.Packet
+	priority uint8
+	readyAt  time.Time
 }
 
 // NewSendQueue creates an empty send queue.
@@ -37,18 +31,16 @@ func NewSendQueue() *SendQueue {
 	return &SendQueue{}
 }
 
-// Push adds a packet to the queue with the given priority, delay, and routing
-// metadata. Priority 0 is highest. The packet will not be returned by Pop
+// Push adds a packet to the queue with the given priority and delay. Priority 0
+// is highest. The packet will not be returned by Pop
 // until the delay has elapsed.
-func (q *SendQueue) Push(pkt *codec.Packet, priority uint8, delay time.Duration, excludeSource transport.PacketSource, sendToAll bool) {
+func (q *SendQueue) Push(pkt *codec.Packet, priority uint8, delay time.Duration) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.items = append(q.items, queueItem{
-		pkt:           pkt,
-		priority:      priority,
-		readyAt:       time.Now().Add(delay),
-		excludeSource: excludeSource,
-		sendToAll:     sendToAll,
+		pkt:      pkt,
+		priority: priority,
+		readyAt:  time.Now().Add(delay),
 	})
 }
 
@@ -76,11 +68,7 @@ func (q *SendQueue) Pop() *QueueEntry {
 		return nil
 	}
 
-	entry := &QueueEntry{
-		Packet:        q.items[bestIdx].pkt,
-		ExcludeSource: q.items[bestIdx].excludeSource,
-		SendToAll:     q.items[bestIdx].sendToAll,
-	}
+	entry := &QueueEntry{Packet: q.items[bestIdx].pkt}
 	q.items = append(q.items[:bestIdx], q.items[bestIdx+1:]...)
 	return entry
 }

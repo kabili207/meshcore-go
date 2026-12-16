@@ -5,7 +5,26 @@ Notable changes to this project. The format follows
 follow [Semantic Versioning](https://semver.org/). Pre-1.0, minor releases may
 contain breaking changes; those are called out explicitly below.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-16
+
+### Fixed
+
+- **Relays go back out the transport they arrived on.** The router used to
+  skip the source transport when relaying, so a node whose only link is one
+  transport (an MQTT-only repeater, say) never relayed anything: not floods,
+  not direct packets, not TRACE. Firmware hands every packet it transmits to
+  its bridge (`bridge.source logTx`, the default), and receivers drop the echo
+  as already seen. The router now does the same.
+
+### Changed (breaking)
+
+- **`SendQueue.Push` drops its `excludeSource` and `sendToAll` parameters**, and
+  `QueueEntry` loses `ExcludeSource` and `SendToAll`, since every queued packet
+  now goes to every transport.
+
+  *Migration:* drop the last two arguments to `Push`.
+
+## [0.3.0] - 2026-12-15
 
 ### Changed (breaking)
 

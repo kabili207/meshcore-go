@@ -669,15 +669,16 @@ func TestHandlePacket_MultipleTransports(t *testing.T) {
 	r.AddTransport(mqtt, transport.PacketSourceMQTT)
 	r.AddTransport(serial, transport.PacketSourceSerial)
 
-	// Packet arrives from serial — should forward to MQTT but not back to serial
+	// A relay goes out every transport, the one it arrived on included, as
+	// firmware hands every transmitted packet to its bridge.
 	pkt := makeFloodPacket(codec.PayloadTypeTxtMsg, []byte{0x01, 0x02, 0x03})
 	r.HandlePacket(pkt, transport.PacketSourceSerial)
 
 	if mqtt.sentCount() != 1 {
 		t.Errorf("MQTT should receive forwarded packet, got %d", mqtt.sentCount())
 	}
-	if serial.sentCount() != 0 {
-		t.Errorf("serial should NOT receive echo, got %d", serial.sentCount())
+	if serial.sentCount() != 1 {
+		t.Errorf("serial should receive the relay it sent us, got %d", serial.sentCount())
 	}
 }
 
