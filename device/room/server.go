@@ -80,7 +80,7 @@ type ServerConfig struct {
 	// FirmwareBuildDate is the build date reported in the "ver" CLI reply, in the
 	// firmware's "6 Jun 2026" style (day, abbreviated month, year). Combined with
 	// cli.FirmwareVersion into "<version> (Build: <date>)". Ignored when Version
-	// is set. Empty reports "unknown" as the build date.
+	// is set. Empty reports cli.FirmwareBuildDate.
 	FirmwareBuildDate string
 
 	// Location (decimal degrees). Nil means not set.
